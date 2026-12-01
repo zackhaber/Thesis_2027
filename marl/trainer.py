@@ -199,7 +199,7 @@ class TorchMixer:
         environment = PursuitEvasionEnv(
             scenario,
             self.training_mode,
-            max_steps=max(100, self.grid_size * 2),
+            max_steps=200,
             seed=self.seed,
             ctf_rewards=self.ctf_rewards,
         )
@@ -247,7 +247,7 @@ class TorchMixer:
             environment = PursuitEvasionEnv(
                 scenario,
                 self.training_mode,
-                max_steps=max(100, self.grid_size * 2),
+                max_steps=200,
                 seed=episode_seed,
                 ctf_rewards=self.ctf_rewards,
             )
@@ -803,7 +803,7 @@ class TorchMixer:
                 environment = PursuitEvasionEnv(
                     scenario,
                     self.training_mode,
-                    max_steps=max(100, self.grid_size * 2),
+                    max_steps=200,
                     seed=episode_seed,
                 )
                 observation = environment.reset()

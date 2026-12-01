@@ -1,0 +1,50 @@
+MARL Training Results
+=====================
+Algorithm: QMIX
+Seed: 483527419
+Episodes: 10
+Grid size: 20
+Pursuers: 4
+Knowledge mode: Known
+Training mode: pure_pursuit
+Evader behaviour: static
+Density caps enabled: Yes
+Maximum steps per episode: 100
+Shaping: distance progress reward unchanged
+Training wall density: 0.2
+Training barrel density: 0.0
+Distance reward scale: 0.05
+Checkpoint: checkpoints\qmix_pure_pursuit_Known_483527419.pt
+Best checkpoint: checkpoints\qmix_pure_pursuit_Known_483527419_best.pt
+Learning rate: 0.00025
+Replay capacity: 10000
+Replay batch size: 32
+Target update interval: 5 episodes
+Evaluation interval: every 25 episodes
+
+Episode details
+---------------
+Episode | Seed | Reward | TD Loss | Captured | Steps | 25-Episode Avg Reward | 25-Episode Avg Loss
+1 | 483527419 | -0.690000 | 0.001027 | No | 100 | -0.690000 | 0.001027
+2 | 483527420 | 1.030000 | 0.000460 | Yes | 48 | 0.170000 | 0.000744
+3 | 483527421 | 0.160000 | 0.001612 | Yes | 100 | 0.166667 | 0.001033
+4 | 483527422 | -0.790000 | 0.002264 | No | 100 | -0.072500 | 0.001341
+5 | 483527423 | 0.940000 | 0.002203 | Yes | 47 | 0.130000 | 0.001513
+6 | 483527424 | 0.770000 | 0.004038 | Yes | 64 | 0.236667 | 0.001934
+7 | 483527425 | 0.670000 | 0.004059 | Yes | 54 | 0.298571 | 0.002238
+8 | 483527426 | -0.890000 | 0.002786 | No | 100 | 0.150000 | 0.002306
+9 | 483527427 | -1.390000 | 0.004548 | No | 100 | -0.021111 | 0.002555
+10 | 483527428 | -1.190000 | 0.001281 | No | 100 | -0.138000 | 0.002428
+
+Summary
+-------
+Final 25-episode average reward: -0.138000
+Final 25-episode average TD loss: 0.002428
+Final 25-episode capture rate: 50.00%
+Final 25-episode average steps: 81.30
+Best checkpoint: checkpoints\qmix_pure_pursuit_Known_483527419_best.pt
+
+Greedy evaluation checkpoints
+-----------------------------
+Evaluation | Capture rate | Average steps
+1 | 0.00% | 100.00

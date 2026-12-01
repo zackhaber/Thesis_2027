@@ -6,7 +6,7 @@ from env import PursuitEvasionEnv, ScenarioSpec, generate_scenario
 from env.env import Action
 from env.game_modes import GameMode
 
-Policy = Callable[[dict], tuple[list[Action], list[Action]]]
+Policy = Callable[[dict, PursuitEvasionEnv], tuple[list[Action], list[Action]]]
 
 @dataclass(frozen=True)
 class RolloutResult:
@@ -30,7 +30,7 @@ def rollout(policy: Policy, environment: PursuitEvasionEnv) -> RolloutResult:
     info = {"captured": False, "reached_goal": False, "time": observation["step"]}
     while not environment.done:
         before = observation["pursuers"]
-        pursuer_actions, evader_actions = policy(observation)
+        pursuer_actions, evader_actions = policy(observation, environment)
         observation, _, terminated, truncated, info = environment.step(pursuer_actions, evader_actions)
         distance_travelled += sum(
             abs(current[0] - previous[0]) + abs(current[1] - previous[1])
