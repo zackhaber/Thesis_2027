@@ -713,6 +713,17 @@ class PursuitEvasionApp:
         if on_change is not None:
             on_change()
 
+    def _browse_checkpoint(self) -> None:
+        """Open file dialog to select a checkpoint file for resuming training."""
+        filepath = filedialog.askopenfilename(
+            title="Select checkpoint file to resume training",
+            initialdir="checkpoints",
+            filetypes=[("PyTorch Checkpoints", "*.pt"), ("All Files", "*.*")],
+        )
+        if filepath:
+            self.train_checkpoint_path.delete(0, tk.END)
+            self.train_checkpoint_path.insert(0, filepath)
+
     # Main Menu Navigation
     def show_main_menu(self) -> None:
         """Renders main navigation hub."""
@@ -1381,11 +1392,11 @@ class PursuitEvasionApp:
         add_label(6, "Evader Behaviour")
         self.train_evader_policy = ttk.Combobox(
             form,
-            values=("Static", "Scripted Flee"),
+            values=("Scripted Flee",),
             state="readonly",
             width=25,
         )
-        self.train_evader_policy.set("Static")
+        self.train_evader_policy.set("Scripted Flee")
         self.train_evader_policy.grid(row=6, column=1, padx=10, pady=5)
         self.train_mode.bind("<<ComboboxSelected>>", lambda *_: self._update_train_mode())
 
@@ -1395,7 +1406,17 @@ class PursuitEvasionApp:
             row=7, column=1, padx=10, pady=5, sticky="w"
         )
 
-        add_label(8, "Environment Knowledge")
+        add_label(8, "Wall Density")
+        self.train_wall_density = ttk.Entry(form, width=28, justify="center")
+        self.train_wall_density.insert(0, "0.2")
+        self.train_wall_density.grid(row=8, column=1, padx=10, pady=5)
+
+        add_label(9, "Barrel Density")
+        self.train_barrel_density = ttk.Entry(form, width=28, justify="center")
+        self.train_barrel_density.insert(0, "0.0")
+        self.train_barrel_density.grid(row=9, column=1, padx=10, pady=5)
+
+        add_label(10, "Environment Knowledge")
         self.train_knowledge = ttk.Combobox(
             form,
             values=("Known", "Unknown (Search)"),
@@ -1403,7 +1424,21 @@ class PursuitEvasionApp:
             width=25,
         )
         self.train_knowledge.set("Known")
-        self.train_knowledge.grid(row=8, column=1, padx=10, pady=5)
+        self.train_knowledge.grid(row=10, column=1, padx=10, pady=5)
+
+        # Resume from Checkpoint Section
+        add_label(11, "Resume from Checkpoint")
+        checkpoint_controls = tk.Frame(form, bg=COLOR_BACKGROUND)
+        checkpoint_controls.grid(row=11, column=1, padx=10, pady=5, sticky="ew")
+        self.train_checkpoint_path = ttk.Entry(checkpoint_controls, width=22, justify="left")
+        self.train_checkpoint_path.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Button(
+            checkpoint_controls,
+            text="Browse",
+            command=self._browse_checkpoint,
+            width=8,
+        ).pack(side=tk.LEFT, padx=(6, 0))
+        tk.Label(checkpoint_controls, text="(Leave empty for new run)", fg=COLOR_TEXT_LIGHT, bg=COLOR_BACKGROUND, font=("Segoe UI", 9)).pack(side=tk.LEFT, padx=(6, 0))
 
         self.train_error = tk.Label(frame, text="", fg=COLOR_ERROR, bg=COLOR_BACKGROUND, font=("Segoe UI", 10))
         self.train_error.pack(pady=4)
@@ -1416,9 +1451,9 @@ class PursuitEvasionApp:
             self.train_evader_policy.configure(values=("Scripted CTF",))
             self.train_evader_policy.set("Scripted CTF")
         else:
-            self.train_evader_policy.configure(values=("Static", "Scripted Flee"))
+            self.train_evader_policy.configure(values=("Scripted Flee",))
             if self.train_evader_policy.get() == "Scripted CTF":
-                self.train_evader_policy.set("Static")
+                self.train_evader_policy.set("Scripted Flee")
 
     def _start_marl_training(self) -> None:
         try:
@@ -1427,6 +1462,8 @@ class PursuitEvasionApp:
             seed = int(self.train_seed.get().strip())
             grid_size = int(self.train_size.get().strip())
             pursuers = int(self.train_pursuers.get().strip())
+            wall_density = float(self.train_wall_density.get().strip())
+            barrel_density = float(self.train_barrel_density.get().strip())
             mode = {
                 "Maze": GameMode.MAZE,
                 "Reach and Avoid": GameMode.REACH_AVOID,
@@ -1436,7 +1473,6 @@ class PursuitEvasionApp:
             evader_policy = {
                 "Scripted Flee": "scripted_flee",
                 "Scripted CTF": "scripted_ctf",
-                "Static": "static",
             }[self.train_evader_policy.get()]
             cap_densities = bool(self.train_cap_densities.get())
             knowledge = (
@@ -1444,6 +1480,8 @@ class PursuitEvasionApp:
                 if self.train_knowledge.get() == "Unknown (Search)"
                 else KnowledgeMode.KNOWN
             )
+            # Get checkpoint path BEFORE clearing UI
+            checkpoint_path = self.train_checkpoint_path.get().strip() if self.train_checkpoint_path.get() else None
         except ValueError:
             self.train_error.config(text="Enter valid numeric parameters for training setup")
             return
@@ -1485,6 +1523,18 @@ class PursuitEvasionApp:
             xscrollcommand=horizontal_scrollbar.set,
         )
 
+        button_frame = tk.Frame(frame, bg=COLOR_BACKGROUND)
+        button_frame.pack(pady=10)
+        self.train_stop_button = ttk.Button(
+            button_frame,
+            text="Stop Training & Return to Menu",
+            command=self._stop_marl_training,
+        )
+        self.train_stop_button.pack()
+
+        self.train_active = True
+        self.current_trainer = None
+        
         Thread(
             target=self._run_training_worker,
             args=(
@@ -1497,9 +1547,18 @@ class PursuitEvasionApp:
                 evader_policy,
                 cap_densities,
                 knowledge,
+                checkpoint_path,
+                wall_density,
+                barrel_density,
             ),
             daemon=True,
         ).start()
+
+    def _stop_marl_training(self) -> None:
+        if self.current_trainer:
+            self.current_trainer.stop_training()
+        self.train_active = False
+        self.root.after(500, self.show_main_menu)
 
     def _run_training_worker(
         self,
@@ -1509,9 +1568,12 @@ class PursuitEvasionApp:
         grid_size: int,
         pursuers: int,
         training_mode: GameMode = GameMode.PURE_PURSUIT,
-        evader_policy: str = "static",
+        evader_policy: str = "scripted_flee",
         cap_densities: bool = True,
         knowledge: KnowledgeMode = KnowledgeMode.KNOWN,
+        resume_checkpoint: str | None = None,
+        wall_density: float = 0.2,
+        barrel_density: float = 0.0,
     ) -> None:
         try:
             trainer = TorchMixer(
@@ -1525,7 +1587,10 @@ class PursuitEvasionApp:
                 cap_densities=cap_densities,
                 knowledge=knowledge,
                 ctf_knowledge_config=self.ctf_knowledge_config,
+                wall_density=wall_density,
+                barrel_density=barrel_density,
             )
+            self.current_trainer = trainer
 
             def callback(
                 ep: int,
@@ -1546,10 +1611,13 @@ class PursuitEvasionApp:
                 )
                 self.root.after(0, lambda: self._update_train_progress(ep, total_ep, msg))
 
-            result = trainer.train(episodes=episodes, callback=callback)
-            self.root.after(0, lambda: self._show_training_complete(result))
+            # Use the provided checkpoint or leave as None for new training
+            result = trainer.train(episodes=episodes, callback=callback, resume_from_checkpoint=resume_checkpoint)
+            if self.train_active:
+                self.root.after(0, lambda: self._show_training_complete(result))
         except Exception as error:
-            self.root.after(0, lambda error=error: self._show_train_error(error))
+            if self.train_active:
+                self.root.after(0, lambda error=error: self._show_train_error(error))
 
     def _update_train_progress(self, ep: int, total_ep: int, log_msg: str) -> None:
         self.train_progress_label.config(text=f"Progress: Episode {ep} of {total_ep} completed")

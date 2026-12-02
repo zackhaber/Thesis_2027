@@ -382,8 +382,8 @@ class PursuitEvasionEnv:
         self.truncated = timed_out and not self.terminated
 
         # Step 5: Reward calculation
-        pursuer_reward = 1.0 if captured else (-0.01 if not self.done else 0.0)
-        evader_reward = -1.0 if captured else (1.0 if (reached_goal or self.truncated) else -0.01)
+        pursuer_reward = 1.0 if captured else (-0.001 if not self.done else 0.0)
+        evader_reward = -1.0 if captured else (1.0 if (reached_goal or self.truncated) else -0.001)
 
         info = {
             "captured": captured,

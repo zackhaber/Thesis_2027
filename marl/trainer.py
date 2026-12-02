@@ -29,7 +29,7 @@ SUPPORTED_ALGORITHMS = {"IQL", "VDN", "QMIX", "QTRAN", "QPLEX"}
 ACTION_NAMES = ("stay", "up", "down", "left", "right")
 ProgressCallback = Callable[[int, int, float, float, bool, int, float, float], None]
 TRAINING_MODE = GameMode.PURE_PURSUIT
-EVADER_POLICIES = {"static", "scripted", "scripted_flee", "scripted_ctf"}
+EVADER_POLICIES = {"scripted", "scripted_flee", "scripted_ctf"}
 UNKNOWN_COVERAGE_REWARD_SCALE = 0.01
 UNKNOWN_DETECTION_REWARD = 1.0
 DISTANCE_REWARD_SCALE = 0.05
@@ -41,6 +41,12 @@ REPLAY_BATCH_SIZE = 32
 TARGET_UPDATE_INTERVAL = 5
 EVALUATION_INTERVAL = 25
 EVALUATION_EPISODES = 10
+CHECKPOINT_INTERVAL = 50
+DOMAIN_RANDOMIZATION_DENSITIES = [
+    (0.1, 0.05),
+    (0.3, 0.05),
+    (0.5, 0.1),
+]
 
 
 @dataclass
@@ -108,7 +114,7 @@ class TorchMixer:
         if not isinstance(training_mode, GameMode):
             raise ValueError("training_mode must be a GameMode")
         if evader_policy is None:
-            evader_policy = "scripted_ctf" if training_mode == GameMode.CAPTURE_THE_FLAG else "static"
+            evader_policy = "scripted_ctf" if training_mode == GameMode.CAPTURE_THE_FLAG else "scripted_flee"
         if evader_policy not in EVADER_POLICIES:
             raise ValueError(f"evader_policy must be one of {sorted(EVADER_POLICIES)}")
         if (evader_policy == "scripted_ctf") != (training_mode == GameMode.CAPTURE_THE_FLAG):
@@ -127,14 +133,29 @@ class TorchMixer:
         self.knowledge = knowledge
         self.ctf_rewards = ctf_rewards if ctf_rewards is not None else CTFRewards()
         self.ctf_knowledge_config = ctf_knowledge_config or CTFKnowledgeConfig()
+        self._training_stop_flag = False
 
-    def _scenario_densities(self) -> tuple[float, float]:
+    def _scenario_densities(self, episode: int | None = None) -> tuple[float, float]:
+        """Get obstacle densities, with domain randomization across episodes."""
+        if episode is None:
+            # Non-domain-randomized path (for original behavior)
+            if self.cap_densities:
+                return (
+                    min(self.wall_density, TRAINING_WALL_DENSITY),
+                    min(self.barrel_density, TRAINING_BARREL_DENSITY),
+                )
+            return self.wall_density, self.barrel_density
+        
+        # Domain randomization: cycle through different densities
+        density_index = episode % len(DOMAIN_RANDOMIZATION_DENSITIES)
+        wall_d, barrel_d = DOMAIN_RANDOMIZATION_DENSITIES[density_index]
+        
         if self.cap_densities:
             return (
-                min(self.wall_density, TRAINING_WALL_DENSITY),
-                min(self.barrel_density, TRAINING_BARREL_DENSITY),
+                min(wall_d, TRAINING_WALL_DENSITY),
+                min(barrel_d, TRAINING_BARREL_DENSITY),
             )
-        return self.wall_density, self.barrel_density
+        return wall_d, barrel_d
 
     def _max_steps(self) -> int:
         return (
@@ -153,8 +174,6 @@ class TorchMixer:
             if perception is None:
                 raise ValueError("Unknown CTF attacker requires perception.")
             return [attacker_belief_action(belief) for belief in perception.ctf_attacker_beliefs]
-        if self.evader_policy == "static":
-            return ["stay"] * len(environment.state.evaders)
         pursuers: set[tuple[int, int]] = set()
         for pursuer, action in zip(
             environment.state.pursuers,
@@ -178,48 +197,76 @@ class TorchMixer:
         self,
         episodes: int = 100,
         callback: ProgressCallback | None = None,
+        resume_from_checkpoint: str | None = None,
     ) -> TrainingResult:
         if episodes < 1:
             raise ValueError("episodes must be positive")
 
         torch.manual_seed(self.seed)
         if self.knowledge == KnowledgeMode.UNKNOWN:
-            return self._train_unknown(episodes, callback)
-        wall_density, barrel_density = self._scenario_densities()
+            return self._train_unknown(episodes, callback, resume_from_checkpoint)
+        
+        start_episode = 1
+        agents = None
+        target_agents = None
+        mixer = None
+        target_mixer = None
+        optimizer = None
+        replay_buffer: list[Transition] = []
+        rewards: list[float] = []
+        losses: list[float] = []
+        captures: list[bool] = []
+        steps: list[int] = []
+        
+        if resume_from_checkpoint and Path(resume_from_checkpoint).exists():
+            checkpoint = torch.load(resume_from_checkpoint, weights_only=False)
+            start_episode = checkpoint.get("episode", 1) + 1
+            rewards = checkpoint.get("rewards", [])
+            losses = checkpoint.get("losses", [])
+            captures = checkpoint.get("captures", [])
+            steps = checkpoint.get("steps", [])
+            replay_buffer = checkpoint.get("replay_buffer", [])
+        
+        wall_density_initial, barrel_density_initial = self._scenario_densities(0)
         scenario = generate_scenario(
             ScenarioSpec(
                 grid_size=self.grid_size,
                 pursuers=self.pursuers,
                 seed=self.seed,
-                wall_density=wall_density,
-                barrel_density=barrel_density,
+                wall_density=wall_density_initial,
+                barrel_density=barrel_density_initial,
             ),
             self.training_mode,
         )
         environment = PursuitEvasionEnv(
             scenario,
             self.training_mode,
-            max_steps=200,
+            max_steps=100,
             seed=self.seed,
             ctf_rewards=self.ctf_rewards,
         )
         initial_observation = environment.reset()
         state_size = global_state_size(scenario.rows, scenario.cols, self.training_mode)
         agent_count = len(initial_observation["pursuers"])
-        agents = AgentNetwork(state_size, agent_count)
-        target_agents = AgentNetwork(state_size, agent_count)
-        target_agents.load_state_dict(agents.state_dict())
-        mixer = _build_mixer(self.algorithm, agent_count, state_size)
-        target_mixer = _build_mixer(self.algorithm, agent_count, state_size)
-        target_mixer.load_state_dict(mixer.state_dict())
-        optimizer = torch.optim.Adam(
-            list(agents.parameters()) + list(mixer.parameters()), lr=LEARNING_RATE
-        )
+        
+        if agents is None:
+            agents = AgentNetwork(state_size, agent_count)
+            target_agents = AgentNetwork(state_size, agent_count)
+            target_agents.load_state_dict(agents.state_dict())
+            mixer = _build_mixer(self.algorithm, agent_count, state_size)
+            target_mixer = _build_mixer(self.algorithm, agent_count, state_size)
+            target_mixer.load_state_dict(mixer.state_dict())
+            optimizer = torch.optim.Adam(
+                list(agents.parameters()) + list(mixer.parameters()), lr=LEARNING_RATE
+            )
+            if resume_from_checkpoint and Path(resume_from_checkpoint).exists():
+                checkpoint = torch.load(resume_from_checkpoint, weights_only=False)
+                agents.load_state_dict(checkpoint["agents"])
+                target_agents.load_state_dict(checkpoint["target_agents"])
+                mixer.load_state_dict(checkpoint["mixer"])
+                target_mixer.load_state_dict(checkpoint["target_mixer"])
+                optimizer.load_state_dict(checkpoint["optimizer"])
 
-        rewards: list[float] = []
-        losses: list[float] = []
-        captures: list[bool] = []
-        steps: list[int] = []
         reward_moving_averages: list[float] = []
         loss_moving_averages: list[float] = []
         evaluation_capture_rates: list[float] = []
@@ -227,13 +274,17 @@ class TorchMixer:
         ctf_win_rates: list[float] = []
         ctf_flag_rates: list[float] = []
         ctf_tag_steps: list[float | None] = []
-        replay_buffer: list[Transition] = []
         best_checkpoint: str | None = None
         best_capture_rate = -1.0
         agent_ids = torch.arange(agent_count)
         gamma = 0.99
-        for episode in range(1, episodes + 1):
+        
+        for episode in range(start_episode, episodes + 1):
+            if self._training_stop_flag:
+                break
+            
             episode_seed = self.seed + episode - 1
+            wall_density, barrel_density = self._scenario_densities(episode - 1)
             scenario = generate_scenario(
                 ScenarioSpec(
                     grid_size=self.grid_size,
@@ -247,7 +298,7 @@ class TorchMixer:
             environment = PursuitEvasionEnv(
                 scenario,
                 self.training_mode,
-                max_steps=200,
+                max_steps=100,
                 seed=episode_seed,
                 ctf_rewards=self.ctf_rewards,
             )
@@ -412,6 +463,12 @@ class TorchMixer:
                     reward_average,
                     loss_average,
                 )
+            
+            if episode % CHECKPOINT_INTERVAL == 0:
+                self._save_training_checkpoint(
+                    agents, target_agents, mixer, target_mixer, optimizer,
+                    episode, rewards, losses, captures, steps, replay_buffer
+                )
 
         checkpoint = self._save_checkpoint(agents, mixer, state_size, agent_count)
         result = TrainingResult(
@@ -466,6 +523,7 @@ class TorchMixer:
         self,
         episodes: int,
         callback: ProgressCallback | None,
+        resume_from_checkpoint: str | None = None,
     ) -> TrainingResult:
         environment = self._unknown_environment(self.seed)
         perception = Perception(ctf_config=self.ctf_knowledge_config)
@@ -501,6 +559,9 @@ class TorchMixer:
         gamma = 0.99
 
         for episode in range(1, episodes + 1):
+            if self._training_stop_flag:
+                break
+            
             episode_seed = self.seed + episode - 1
             environment = self._unknown_environment(episode_seed)
             environment.reset()
@@ -803,7 +864,7 @@ class TorchMixer:
                 environment = PursuitEvasionEnv(
                     scenario,
                     self.training_mode,
-                    max_steps=200,
+                    max_steps=100,
                     seed=episode_seed,
                 )
                 observation = environment.reset()
@@ -1006,6 +1067,46 @@ class TorchMixer:
             path,
         )
         return str(path)
+
+    def _save_training_checkpoint(
+        self,
+        agents,
+        target_agents,
+        mixer,
+        target_mixer,
+        optimizer,
+        episode: int,
+        rewards: list[float],
+        losses: list[float],
+        captures: list[bool],
+        steps: list[int],
+        replay_buffer: list[Transition],
+    ) -> None:
+        """Save a resumable training checkpoint every CHECKPOINT_INTERVAL episodes."""
+        if not self.checkpoint_dir:
+            return
+        self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        checkpoint_path = self.checkpoint_dir / f"{self.algorithm.lower()}_checkpoint_ep{episode}.pt"
+        torch.save(
+            {
+                "episode": episode,
+                "agents": agents.state_dict(),
+                "target_agents": target_agents.state_dict(),
+                "mixer": mixer.state_dict(),
+                "target_mixer": target_mixer.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "rewards": rewards,
+                "losses": losses,
+                "captures": captures,
+                "steps": steps,
+                "replay_buffer": replay_buffer[:min(len(replay_buffer), 1000)],
+            },
+            checkpoint_path,
+        )
+
+    def stop_training(self) -> None:
+        """Signal the training loop to stop after the current episode."""
+        self._training_stop_flag = True
 
 
 def build_agent(
