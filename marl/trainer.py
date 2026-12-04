@@ -1033,8 +1033,9 @@ class TorchMixer:
     ) -> str | None:
         if self.checkpoint_dir is None:
             return None
-        self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
-        path = self.checkpoint_dir / (
+        checkpoint_dir = self.checkpoint_dir / "MARL" / self.algorithm.upper()
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        path = checkpoint_dir / (
             f"{self.algorithm.lower()}_{self.training_mode.value}_{self.knowledge.value}_{self.seed}{suffix}.pt"
         )
         torch.save(
@@ -1085,8 +1086,9 @@ class TorchMixer:
         """Save a resumable training checkpoint every CHECKPOINT_INTERVAL episodes."""
         if not self.checkpoint_dir:
             return
-        self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
-        checkpoint_path = self.checkpoint_dir / f"{self.algorithm.lower()}_checkpoint_ep{episode}.pt"
+        checkpoint_dir = self.checkpoint_dir / "MARL" / self.algorithm.upper()
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        checkpoint_path = checkpoint_dir / f"{self.algorithm.lower()}_checkpoint_ep{episode}.pt"
         torch.save(
             {
                 "episode": episode,

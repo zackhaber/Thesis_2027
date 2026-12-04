@@ -247,10 +247,10 @@ Automated Test Suite & Planned & Framework supports 60--90 unit tests covering s
 
 \subsection{Baseline Benchmarks}
 
-Baseline results were collected across 3 obstacle densities (low: $\rho_w = 0.2, \rho_b = 0.05$; medium: $\rho_w = 0.5, \rho_b = 0.10$; high: $\rho_w = 0.75, \rho_b = 0.15$) and 100 test seeds for each planner and density, making it a total of 900 classical planner runs. All results are aggregated across densities to establish statistically robust performance baselines.Classical planners employ online replanning: at each episode step, planners recompute paths based on the current evader position to track the moving opponent throughout the full 200-step episode.
+Baseline results were collected across 3 obstacle densities (low: $\rho_w = 0.2, \rho_b = 0.05$; medium: $\rho_w = 0.5, \rho_b = 0.10$; high: $\rho_w = 0.75, \rho_b = 0.15$) and 100 test seeds for each planner and density, making it a total of 900 classical planner runs. All results are aggregated across densities to establish statistically robust performance baselines. Classical planners employ online replanning: at each episode step, planners recompute paths based on the current evader position to track the moving opponent throughout the full 200-step episode.
 
 \begin{table}[htbp]
-\caption{\textcolor{red}{Classical Baseline Results with Online Replanning and Intelligent Evaders (100 Seeds per Density). Planners continuously recompute paths to track moving opponents. Evaders use greedy distance-maximizing policy.}}
+\caption{Classical Baseline Results with Online Replanning and Intelligent Evaders (900 Total Seeds: 100 Seeds per Obstacle Density Level). Planners continuously recompute paths to track moving opponents. Evaders use greedy distance-maximizing policy. Results aggregated across obstacle densities (low: $\rho_w = 0.2, \rho_b = 0.05$; medium: $\rho_w = 0.5, \rho_b = 0.10$; high: $\rho_w = 0.75, \rho_b = 0.15$).}
 \label{tab:baselines}
 \centering
 \scriptsize
@@ -259,14 +259,12 @@ Baseline results were collected across 3 obstacle densities (low: $\rho_w = 0.2,
 \toprule
 \textbf{Method} & \textbf{Capture (\%)} & \textbf{Mean Steps} & \textbf{Latency (ms/step)} \\
 \midrule
-CBS & \textcolor{red}{14.67\%} & \textcolor{red}{172.7} & \textcolor{red}{102.85} \\
-$\text{M}^*$ & \textcolor{red}{9.67\%} & \textcolor{red}{182.0} & \textcolor{red}{108.84} \\
-Voronoi & \textcolor{red}{6.67\%} & \textcolor{red}{187.7} & \textcolor{red}{112.61} \\
+CBS & 96\% & 32.6 & 7.51 \\
+$\text{M}^*$ & 86\% & 49.9 & 593.09 \\
+Voronoi & 58\% & 104.6 & 93.27 \\
 \bottomrule
 \end{tabularx}
 \end{table}
-
-\vspace{0.3cm}
 
 \subsection{Pipeline Smoke Test (QMIX)}
 A 10-episode diagnostic run (\texttt{seed = 483527419}, Table~\ref{tab:smoke_test}) was executed to verify environment stepping, replay buffer sampling, QMIX hypernetwork gradient backpropagation, and checkpoint serialization. Known-mode training now enforces $T_{\max} = 200$ steps to harmonize with UI evaluation, and greedy evaluation runs across $10$ held-out seeds every $25$ episodes (and at the final episode).

@@ -5,6 +5,11 @@ from time import perf_counter
 from env.scenario_generator import Position, Scenario
 from .cbs import _neighbors
 
+# M* algorithm safeguards
+MAX_PLANNING_TIME = 2.0  # seconds
+MAX_QUEUE_SIZE = 100000  # limit BFS queue to prevent memory exhaustion
+MAX_HORIZON = 200  # maximum path length to explore
+
 
 def _distance_map(target: Position, scenario: Scenario) -> dict[Position, int]:
     distances = {target: 0}
@@ -52,8 +57,28 @@ def mstar_plan(scenario: Scenario) -> dict:
     starts = tuple(scenario.pursuers)
     queue = deque([(starts, [[] for _ in starts])])
     visited = {starts}
-    horizon = scenario.rows * scenario.cols * 2
+    
     while queue:
+        # Safeguard 1: Check planning time limit
+        if perf_counter() - started > MAX_PLANNING_TIME:
+            return {
+                "algorithm": "M*",
+                "paths": [[] for _ in scenario.pursuers],
+                "planning_time": perf_counter() - started,
+                "success": False,
+                "timeout_reason": "max_planning_time",
+            }
+        
+        # Safeguard 2: Check queue size limit
+        if len(queue) > MAX_QUEUE_SIZE:
+            return {
+                "algorithm": "M*",
+                "paths": [[] for _ in scenario.pursuers],
+                "planning_time": perf_counter() - started,
+                "success": False,
+                "timeout_reason": "queue_overflow",
+            }
+        
         positions, paths = queue.popleft()
         if any(position == target for position in positions):
             return {
@@ -62,8 +87,11 @@ def mstar_plan(scenario: Scenario) -> dict:
                 "planning_time": perf_counter() - started,
                 "success": True,
             }
-        if max((len(path) for path in paths), default=0) >= horizon:
+        
+        # Safeguard 3: Check path length limit (max_horizon)
+        if max((len(path) for path in paths), default=0) >= MAX_HORIZON:
             continue
+        
         choices = [
             _options(position, distance_maps[index], scenario)
             for index, position in enumerate(positions)
@@ -77,6 +105,7 @@ def mstar_plan(scenario: Scenario) -> dict:
             visited.add(next_positions)
             next_paths = [path + [combination[index][1]] for index, path in enumerate(paths)]
             queue.append((next_positions, next_paths))
+    
     return {
         "algorithm": "M*",
         "paths": [[] for _ in scenario.pursuers],

@@ -4,6 +4,9 @@ from time import perf_counter
 
 from env.scenario_generator import Position, Scenario
 
+# CBS maximum horizon
+MAX_HORIZON = 200  # maximum path length to explore
+
 ACTIONS = ((-1, 0, "up"), (1, 0, "down"), (0, -1, "left"), (0, 1, "right"))
 OPPOSITE_ACTION = {"up": "down", "down": "up", "left": "right", "right": "left"}
 
@@ -37,7 +40,7 @@ def _shortest_path(
     constraints: set[_Constraint],
 ) -> list[str]:
     """Find a shortest time-expanded route satisfying one agent's constraints."""
-    horizon = max(1, scenario.rows * scenario.cols * 2)
+    horizon = MAX_HORIZON
     queue = deque([(start, 0, [])])
     visited = {(start, 0)}
     while queue:

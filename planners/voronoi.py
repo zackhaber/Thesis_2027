@@ -3,6 +3,9 @@ from time import perf_counter
 from env.scenario_generator import Position, Scenario
 from .cbs import _neighbors
 
+# Voronoi maximum horizon
+MAX_HORIZON = 200  # maximum path length to explore
+
 def _step_towards(start, target, scenario):
     # Greedily choose the valid neighboring cell with minimum Manhattan distance.
     options = [(action, delta) for candidate, action in _neighbors(start, scenario) for delta in [(candidate[0] - start[0], candidate[1] - start[1])]]
@@ -56,7 +59,7 @@ def voronoi_plan(scenario: Scenario) -> dict:
                 escape_cells,
                 key=lambda cell: abs(pursuer[0] - cell[0]) + abs(pursuer[1] - cell[1]),
             )
-        for _ in range(scenario.rows * scenario.cols):
+        for _ in range(MAX_HORIZON):
             action = _step_towards(current, assigned_target, scenario)
             path.append(action)
             current = _advance(current, action, scenario)
