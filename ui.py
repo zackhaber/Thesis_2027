@@ -31,7 +31,10 @@ from env.knowledge import (
 )
 from evader_policy import evader_action
 from marl.trainer import TorchMixer
-from marl.base import AgentNetwork, belief_action_masks, belief_state_tensor, state_tensor
+from marl.base import (
+    AgentNetwork, PURSUIT_ENCODING, PURSUIT_FEATURES_PER_AGENT, belief_action_masks,
+    belief_state_tensor, pursuit_state_tensor, state_tensor,
+)
 from planners import cbs_plan, mstar_plan, voronoi_plan
 from search.viper_adapter import ViperSearcher
 from strategies.ctf import (
@@ -194,7 +197,12 @@ def _resolve_checkpoint_path(
 ) -> Path | None:
     """Resolves the best available checkpoint for one MARL configuration."""
     stem = f"{algorithm.lower()}_{game_mode.value}_{knowledge.value}_{training_seed}"
-    candidates = [checkpoint_dir / f"{stem}_best.pt", checkpoint_dir / f"{stem}.pt"]
+    algorithm_dir = checkpoint_dir / "MARL" / algorithm.upper()
+    candidates = [
+        directory / f"{stem}{suffix}.pt"
+        for directory in (algorithm_dir, checkpoint_dir)
+        for suffix in ("_best", "")
+    ]
     knowledge_suffix = f"_{knowledge.value}" if knowledge == KnowledgeMode.UNKNOWN else ""
     if game_mode != GameMode.CAPTURE_THE_FLAG:
         legacy = f"{algorithm.lower()}{knowledge_suffix}_{training_seed}"
@@ -223,6 +231,13 @@ def _checkpoint_mismatch(
     expected_size = global_state_size(rows, cols, game_mode) + (
         rows * cols if knowledge == KnowledgeMode.UNKNOWN else 0
     )
+    encoding = payload.get("state_encoding")
+    if encoding == PURSUIT_ENCODING:
+        if game_mode != GameMode.PURE_PURSUIT or knowledge != KnowledgeMode.KNOWN:
+            return "geometry policies require Known Pure Pursuit"
+        expected_size = agent_count * PURSUIT_FEATURES_PER_AGENT
+    elif encoding is not None:
+        return f"unsupported state encoding {encoding}"
     saved_mode = payload.get("game_mode", payload.get("training_mode"))
     metadata = (
         ("algorithm", payload.get("algorithm"), algorithm),
@@ -230,8 +245,9 @@ def _checkpoint_mismatch(
         ("knowledge_mode", payload.get("knowledge_mode", KnowledgeMode.KNOWN.value), knowledge.value),
         ("state_size", payload.get("state_size"), expected_size),
         ("agent_count", payload.get("agent_count"), agent_count),
-        ("grid_size", payload.get("grid_size"), rows),
     )
+    if encoding is None:
+        metadata += (("grid_size", payload.get("grid_size"), rows),)
     for name, actual, expected in metadata:
         if name == "game_mode" and actual is None and game_mode != GameMode.CAPTURE_THE_FLAG:
             continue
@@ -272,6 +288,9 @@ def _checkpoint_configuration_warning(
     trained_barrels = payload.get("training_barrel_density")
     if trained_walls is None or trained_barrels is None:
         differences.append("density settings are unavailable")
+    elif payload.get("state_encoding") == PURSUIT_ENCODING:
+        if wall_density > float(trained_walls) or barrel_density > float(trained_barrels) or wall_density + barrel_density > 0.65:
+            differences.append("obstacle density exceeds the training limits")
     else:
         if float(trained_walls) != wall_density:
             differences.append(f"walls {trained_walls} vs {wall_density}")
@@ -358,7 +377,11 @@ def _marl_pursuer_actions(
             dtype=torch.bool,
         )
     else:
-        state = state_tensor(observation)
+        state = (
+            pursuit_state_tensor(observation, environment)[0]
+            if payload.get("state_encoding") == PURSUIT_ENCODING
+            else state_tensor(observation)
+        )
         masks = torch.tensor(observation["action_masks"]["pursuers"], dtype=torch.bool)
     with torch.no_grad():
         values = policy(

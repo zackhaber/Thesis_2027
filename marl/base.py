@@ -1,3 +1,4 @@
+from collections import deque
 from dataclasses import dataclass
 
 import torch
@@ -5,6 +6,39 @@ from torch import Tensor, nn
 from env.game_modes import GameMode
 
 ACTION_COUNT = 5
+PURSUIT_ENCODING = "pursuit_geometry_v1"
+PURSUIT_ACTIONS = ("stay", "up", "down", "left", "right")
+PURSUIT_FEATURES_PER_AGENT = 7
+
+
+def pursuit_state_tensor(observation, environment, distances=None):
+    """Encode known, obstacle-aware geometry independently of board area."""
+    scenario = environment.scenario
+    scale = max(scenario.rows, scenario.cols)
+    evaders = observation["evaders"]
+    if distances is None:
+        distances = dict.fromkeys(evaders, 0)
+        pending = deque(evaders)
+        while pending:
+            position = pending.popleft()
+            for action in PURSUIT_ACTIONS[1:]:
+                neighbor = environment._move(position, action, 1)
+                if neighbor not in distances:
+                    distances[neighbor] = distances[position] + 1
+                    pending.append(neighbor)
+
+    features = []
+    unreachable = scenario.rows * scenario.cols
+    for position in observation["pursuers"]:
+        evader = min(evaders, key=lambda cell: abs(cell[0] - position[0]) + abs(cell[1] - position[1]))
+        features.extend(((evader[0] - position[0]) / scale, (evader[1] - position[1]) / scale))
+        current_distance = distances.get(position, unreachable)
+        features.append(current_distance / scale)
+        for action in PURSUIT_ACTIONS[1:]:
+            target = environment._move(position, action, scenario.pursuer_speed)
+            progress = current_distance - distances.get(target, unreachable)
+            features.append(float(max(-1, min(1, progress))) if target != position else -2.0)
+    return torch.tensor([features], dtype=torch.float32), distances
 
 
 @dataclass

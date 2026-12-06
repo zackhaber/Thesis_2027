@@ -1,4 +1,5 @@
 from pathlib import Path
+from random import Random
 from dataclasses import asdict, dataclass
 from typing import Callable
 
@@ -14,6 +15,9 @@ from strategies.ctf import attacker_belief_action
 
 from .base import (
     AgentNetwork,
+    PURSUIT_ENCODING,
+    PURSUIT_FEATURES_PER_AGENT,
+    pursuit_state_tensor,
     Mixer,
     TrainingResult,
     belief_action_masks,
@@ -60,7 +64,9 @@ class Transition:
     terminal: bool
 
 
-def _build_mixer(algorithm: str, agent_count: int, state_size: int) -> Mixer:
+def _build_mixer(algorithm: str, agent_count: int, state_size: int, *, normalize_qmix: bool = False) -> Mixer:
+    if algorithm == "QMIX" and normalize_qmix:
+        return QMIXMixer(agent_count, state_size, normalize=True)
     mixer_types: dict[str, type[Mixer]] = {
         "IQL": VDNMixer,
         "VDN": VDNMixer,
@@ -134,6 +140,57 @@ class TorchMixer:
         self.ctf_rewards = ctf_rewards if ctf_rewards is not None else CTFRewards()
         self.ctf_knowledge_config = ctf_knowledge_config or CTFKnowledgeConfig()
         self._training_stop_flag = False
+        self._pursuit_geometry = (
+            training_mode == GameMode.PURE_PURSUIT and knowledge == KnowledgeMode.KNOWN
+        )
+        self._evaluation_groups: list[tuple[int, dict[tuple[int, int, int], list[bool]]]] = []
+        if self._pursuit_geometry and not (
+            0 <= wall_density <= 1 and 0 <= barrel_density <= 1
+        ):
+            raise ValueError("Obstacle densities must be between 0 and 1.")
+        if self._pursuit_geometry and pursuers >= grid_size ** 2 - 1:
+            raise ValueError("Pure Pursuit requires space for the evader and its starting separation.")
+
+    def _pursuit_sizes(self) -> tuple[int, ...]:
+        smaller = max(6, round(self.grid_size * 0.75))
+        if smaller ** 2 <= self.pursuers + 1 or smaller >= self.grid_size:
+            smaller = self.grid_size
+        return tuple(sorted({smaller, self.grid_size, round(self.grid_size * 1.25)}))
+
+    def _pursuit_conditions(self):
+        walls, barrels = self._scenario_densities()
+        return [
+            (size, wall_band, barrel_band)
+            for size in self._pursuit_sizes()
+            for wall_band in (range(3) if walls else range(1))
+            for barrel_band in (range(3) if barrels else range(1))
+        ]
+
+    def _pursuit_setup(self, condition, rng):
+        size, wall_band, barrel_band = condition
+        wall_max, barrel_max = self._scenario_densities()
+        walls = wall_max * rng.uniform(wall_band / 3, (wall_band + 1) / 3)
+        barrels = barrel_max * rng.uniform(barrel_band / 3, (barrel_band + 1) / 3)
+        # Leave space for the evader and additional connected free cells.
+        obstacle_budget = max(0, min(0.65, (size ** 2 - self.pursuers - 2) / size ** 2))
+        if walls + barrels > obstacle_budget:
+            factor = obstacle_budget / (walls + barrels)
+            walls *= factor
+            barrels *= factor
+        return size, walls, barrels
+
+    def _training_setup(self, episode):
+        if not self._pursuit_geometry:
+            return self.grid_size, *self._scenario_densities(episode - 1)
+        conditions = self._pursuit_conditions()
+        block, index = divmod(episode - 1, len(conditions))
+        Random(self.seed + block).shuffle(conditions)
+        return self._pursuit_setup(conditions[index], Random(self.seed + episode + 10_000))
+
+    def _known_state(self, observation, environment, distances=None):
+        if self._pursuit_geometry:
+            return pursuit_state_tensor(observation, environment, distances)
+        return state_tensor(observation), None
 
     def _scenario_densities(self, episode: int | None = None) -> tuple[float, float]:
         """Get obstacle densities, with domain randomization across episodes."""
@@ -203,6 +260,7 @@ class TorchMixer:
             raise ValueError("episodes must be positive")
 
         torch.manual_seed(self.seed)
+        self._evaluation_groups.clear()
         if self.knowledge == KnowledgeMode.UNKNOWN:
             return self._train_unknown(episodes, callback, resume_from_checkpoint)
         
@@ -220,6 +278,15 @@ class TorchMixer:
         
         if resume_from_checkpoint and Path(resume_from_checkpoint).exists():
             checkpoint = torch.load(resume_from_checkpoint, weights_only=False)
+            if self._pursuit_geometry and checkpoint.get("state_encoding") != PURSUIT_ENCODING:
+                raise ValueError("Start a fresh Known Pure Pursuit run for the new state encoding.")
+            if checkpoint.get("state_encoding") == PURSUIT_ENCODING and (
+                not self._pursuit_geometry or checkpoint.get("training_config") != (
+                    self.algorithm, self.seed, self.grid_size, self.pursuers,
+                    self.wall_density, self.barrel_density, self.cap_densities, self.evader_policy,
+                )
+            ):
+                raise ValueError("Resume requires the original training configuration.")
             start_episode = checkpoint.get("episode", 1) + 1
             rewards = checkpoint.get("rewards", [])
             losses = checkpoint.get("losses", [])
@@ -227,10 +294,10 @@ class TorchMixer:
             steps = checkpoint.get("steps", [])
             replay_buffer = checkpoint.get("replay_buffer", [])
         
-        wall_density_initial, barrel_density_initial = self._scenario_densities(0)
+        initial_size, wall_density_initial, barrel_density_initial = self._training_setup(1)
         scenario = generate_scenario(
             ScenarioSpec(
-                grid_size=self.grid_size,
+                grid_size=initial_size,
                 pursuers=self.pursuers,
                 seed=self.seed,
                 wall_density=wall_density_initial,
@@ -248,13 +315,15 @@ class TorchMixer:
         initial_observation = environment.reset()
         state_size = global_state_size(scenario.rows, scenario.cols, self.training_mode)
         agent_count = len(initial_observation["pursuers"])
+        if self._pursuit_geometry:
+            state_size = agent_count * PURSUIT_FEATURES_PER_AGENT
         
         if agents is None:
             agents = AgentNetwork(state_size, agent_count)
             target_agents = AgentNetwork(state_size, agent_count)
             target_agents.load_state_dict(agents.state_dict())
-            mixer = _build_mixer(self.algorithm, agent_count, state_size)
-            target_mixer = _build_mixer(self.algorithm, agent_count, state_size)
+            mixer = _build_mixer(self.algorithm, agent_count, state_size, normalize_qmix=self._pursuit_geometry)
+            target_mixer = _build_mixer(self.algorithm, agent_count, state_size, normalize_qmix=self._pursuit_geometry)
             target_mixer.load_state_dict(mixer.state_dict())
             optimizer = torch.optim.Adam(
                 list(agents.parameters()) + list(mixer.parameters()), lr=LEARNING_RATE
@@ -276,6 +345,7 @@ class TorchMixer:
         ctf_tag_steps: list[float | None] = []
         best_checkpoint: str | None = None
         best_capture_rate = -1.0
+        best_steps = float("inf")
         agent_ids = torch.arange(agent_count)
         gamma = 0.99
         
@@ -284,10 +354,10 @@ class TorchMixer:
                 break
             
             episode_seed = self.seed + episode - 1
-            wall_density, barrel_density = self._scenario_densities(episode - 1)
+            size, wall_density, barrel_density = self._training_setup(episode)
             scenario = generate_scenario(
                 ScenarioSpec(
-                    grid_size=self.grid_size,
+                    grid_size=size,
                     pursuers=self.pursuers,
                     seed=episode_seed,
                     wall_density=wall_density,
@@ -298,7 +368,7 @@ class TorchMixer:
             environment = PursuitEvasionEnv(
                 scenario,
                 self.training_mode,
-                max_steps=100,
+                max_steps=max(100, size * 4) if self._pursuit_geometry else 100,
                 seed=episode_seed,
                 ctf_rewards=self.ctf_rewards,
             )
@@ -309,12 +379,18 @@ class TorchMixer:
             captured = False
             epsilon = max(0.05, 1.0 - 0.95 * (episode - 1) / max(episodes - 1, 1))
 
+            state, distances = self._known_state(observation, environment)
+            curriculum_rng = Random(episode_seed + 20_000)
+            pause_probability = (
+                max(0.0, 1.0 - (episode - 1) / max(1, int(episodes * 0.4)))
+                if self._pursuit_geometry else 0.0
+            )
             while not environment.done:
-                if self.training_mode != GameMode.CAPTURE_THE_FLAG:
+                if not self._pursuit_geometry and self.training_mode != GameMode.CAPTURE_THE_FLAG:
                     previous_distance = _nearest_evader_distance(observation)
-                state = state_tensor(observation)
                 state_per_agent = state.repeat(agent_count, 1)
-                q_values = agents(state_per_agent, agent_ids)
+                with torch.no_grad():
+                    q_values = agents(state_per_agent, agent_ids)
                 masks = torch.tensor(observation["action_masks"]["pursuers"], dtype=torch.bool)
                 legal_q_values = q_values.masked_fill(~masks, -torch.inf)
                 greedy_actions = legal_q_values.argmax(dim=1)
@@ -325,20 +401,29 @@ class TorchMixer:
                     ],
                     dtype=torch.long,
                 )
-                actions = (
-                    random_actions
-                    if torch.rand(()) < epsilon
-                    else greedy_actions
+                explore = torch.rand(agent_count) < epsilon if self._pursuit_geometry else torch.rand(()) < epsilon
+                actions = torch.where(explore, random_actions, greedy_actions)
+                action_names = [ACTION_NAMES[int(action)] for action in actions]
+                evader_actions = (
+                    ["stay"] * len(observation["evaders"])
+                    if pause_probability and curriculum_rng.random() < pause_probability
+                    else self._evader_actions(environment, action_names)
                 )
                 next_observation, reward, terminated, truncated, info = environment.step(
-                    [ACTION_NAMES[int(action)] for action in actions],
-                    self._evader_actions(
-                        environment,
-                        [ACTION_NAMES[int(action)] for action in actions],
-                    ),
+                    action_names, evader_actions,
                 )
+                cache = distances if observation["evaders"] == next_observation["evaders"] else None
+                next_state, next_distances = self._known_state(next_observation, environment, cache)
                 training_reward = reward["pursuers"]
-                if self.training_mode != GameMode.CAPTURE_THE_FLAG:
+                if self._pursuit_geometry:
+                    # Score movement toward the previous evader location. The evader's
+                    # movement cannot directly earn or remove pursuer progress reward.
+                    progress = sum(
+                        distances[before] - distances[after]
+                        for before, after in zip(observation["pursuers"], next_observation["pursuers"])
+                    ) / agent_count
+                    training_reward += DISTANCE_REWARD_SCALE * progress
+                elif self.training_mode != GameMode.CAPTURE_THE_FLAG:
                     next_distance = _nearest_evader_distance(next_observation)
                     distance_progress = previous_distance - next_distance
                     training_reward += DISTANCE_REWARD_SCALE * distance_progress
@@ -347,7 +432,6 @@ class TorchMixer:
                     if self.training_mode != GameMode.CAPTURE_THE_FLAG:
                         training_reward = 1.0
 
-                next_state = state_tensor(next_observation)
                 next_masks = torch.tensor(
                     next_observation["action_masks"]["pursuers"], dtype=torch.bool
                 )
@@ -397,18 +481,47 @@ class TorchMixer:
                             batch_next_states.repeat_interleave(agent_count, dim=0),
                             batch_agent_ids,
                         ).view(batch_size, agent_count, -1)
-                        target_best = _masked_max(
-                            target_agent_values.view(-1, target_agent_values.shape[-1]),
-                            batch_next_masks.view(-1, batch_next_masks.shape[-1]),
-                        ).view(batch_size, agent_count)
+                        if self._pursuit_geometry:
+                            online_next = agents(
+                                batch_next_states.repeat_interleave(agent_count, dim=0),
+                                batch_agent_ids,
+                            ).view_as(target_agent_values)
+                            next_actions = online_next.masked_fill(
+                                ~batch_next_masks, -torch.inf
+                            ).argmax(dim=-1, keepdim=True)
+                            target_best = target_agent_values.gather(-1, next_actions).squeeze(-1)
+                        else:
+                            target_best = _masked_max(
+                                target_agent_values.view(-1, target_agent_values.shape[-1]),
+                                batch_next_masks.view(-1, batch_next_masks.shape[-1]),
+                            ).view(batch_size, agent_count)
                         target_joint = target_mixer(target_best, batch_next_states)
                         batch_target = batch_rewards + (
                             ~batch_terminal
                         ).float() * gamma * target_joint
                     joint_value = mixer(batch_chosen, batch_states)
                     loss = nn.functional.smooth_l1_loss(joint_value, batch_target)
+                    objective = loss
+                    if self._pursuit_geometry:
+                        # Keep a small action-ranking objective after the evader
+                        # curriculum ends, when capture rewards are still sparse.
+                        imitation_weight = 0.35 + 0.65 * pause_probability
+                        progress = batch_states.reshape(
+                            batch_size, agent_count, PURSUIT_FEATURES_PER_AGENT
+                        )[:, :, 3:]
+                        teacher_scores = torch.cat(
+                            (torch.full_like(progress[:, :, :1], -0.5), progress), dim=-1
+                        )
+                        teacher_actions = teacher_scores.masked_fill(
+                            ~batch_masks, -torch.inf
+                        ).argmax(dim=-1)
+                        legal_values = batch_q_values.masked_fill(~batch_masks, -torch.inf)
+                        imitation_loss = nn.functional.cross_entropy(
+                            legal_values.flatten(0, 1), teacher_actions.flatten()
+                        )
+                        objective = loss + imitation_weight * imitation_loss
                     optimizer.zero_grad()
-                    loss.backward()
+                    objective.backward()
                     nn.utils.clip_grad_norm_(
                         list(agents.parameters()) + list(mixer.parameters()), 10.0
                     )
@@ -417,6 +530,7 @@ class TorchMixer:
                     updates += 1
                 episode_reward += training_reward
                 observation = next_observation
+                state, distances = next_state, next_distances
 
             rewards.append(episode_reward)
             average_loss = episode_loss / max(updates, 1)
@@ -447,7 +561,12 @@ class TorchMixer:
                     )
                 evaluation_capture_rates.append(evaluation_capture_rate)
                 evaluation_average_steps.append(evaluation_steps)
-                if evaluation_capture_rate > best_capture_rate:
+                if evaluation_capture_rate > best_capture_rate or (
+                    self._pursuit_geometry
+                    and evaluation_capture_rate == best_capture_rate
+                    and evaluation_steps < best_steps
+                ):
+                    best_steps = evaluation_steps
                     best_capture_rate = evaluation_capture_rate
                     best_checkpoint = self._save_checkpoint(
                         agents, mixer, state_size, agent_count, suffix="_best"
@@ -843,34 +962,46 @@ class TorchMixer:
         agent_count: int,
         evaluation_number: int,
     ) -> tuple[float, float]:
-        """Evaluate the current policy greedily on fresh scenarios."""
+        """Evaluate greedily using fixed held-out cases for Known Pure Pursuit."""
         captures = 0
         total_steps = 0
         agent_ids = torch.arange(agent_count)
+        conditions = self._pursuit_conditions() if self._pursuit_geometry else []
+        if conditions:
+            cases = [
+                self._pursuit_setup(condition, Random(self.seed + 2_000_000 + index))
+                for index, condition in enumerate(conditions * 2)
+            ]
+        else:
+            cases = [(self.grid_size, *self._scenario_densities())] * EVALUATION_EPISODES
+        groups = {}
         agents.eval()
         try:
-            for index in range(EVALUATION_EPISODES):
-                episode_seed = self.seed + 1_000_000 + evaluation_number * 100 + index
+            for index, (size, walls, barrels) in enumerate(cases):
+                episode_seed = self.seed + (
+                    2_000_000 + 101 * index if self._pursuit_geometry
+                    else 1_000_000 + evaluation_number * 100 + index
+                )
                 scenario = generate_scenario(
                     ScenarioSpec(
-                        grid_size=self.grid_size,
+                        grid_size=size,
                         pursuers=self.pursuers,
                         seed=episode_seed,
-                        wall_density=self._scenario_densities()[0],
-                        barrel_density=self._scenario_densities()[1],
+                        wall_density=walls,
+                        barrel_density=barrels,
                     ),
                     self.training_mode,
                 )
                 environment = PursuitEvasionEnv(
                     scenario,
                     self.training_mode,
-                    max_steps=100,
+                    max_steps=max(100, size * 4) if self._pursuit_geometry else 100,
                     seed=episode_seed,
                 )
                 observation = environment.reset()
                 captured = False
                 while not environment.done:
-                    state = state_tensor(observation)
+                    state, _ = self._known_state(observation, environment)
                     with torch.no_grad():
                         values = agents(
                             state.repeat(agent_count, 1),
@@ -891,9 +1022,15 @@ class TorchMixer:
                     captured = bool(info["captured"])
                 captures += int(captured)
                 total_steps += environment.state.step_count
+                if self._pursuit_geometry:
+                    condition = conditions[index % len(conditions)]
+                    outcomes = groups.setdefault(condition, [])
+                    outcomes.append(captured)
         finally:
             agents.train()
-        return captures / EVALUATION_EPISODES, total_steps / EVALUATION_EPISODES
+        if groups:
+            self._evaluation_groups.append((evaluation_number, groups))
+        return captures / len(cases), total_steps / len(cases)
 
     def _write_results(self, result: TrainingResult) -> None:
         """Overwrite the run report with the complete training history."""
@@ -943,6 +1080,18 @@ class TorchMixer:
             "---------------",
             "Episode | Seed | Reward | TD Loss | Captured | Steps | 25-Episode Avg Reward | 25-Episode Avg Loss",
         ]
+        if self._pursuit_geometry:
+            walls, barrels = self._scenario_densities()
+            lines[6] = f"Training grid sizes: {self._pursuit_sizes()}"
+            lines[12:16] = [
+                "Step limit: max(100, 4 * grid size)",
+                "Shaping: obstacle-aware pursuer distance progress",
+                f"Sampled wall density: 0 to {walls:g}, subject to the joint obstacle budget",
+                f"Sampled barrel density: 0 to {barrels:g}, subject to the joint obstacle budget",
+            ]
+            lines.insert(-4, "Curriculum: evader pauses fade out in the first 40% of training")
+            lines.insert(-4, "Shortest-path imitation weight: decays from 1.0 to 0.35")
+            lines[-1] += " | Grid size | Requested wall density | Requested barrel density"
         if self.training_mode == GameMode.CAPTURE_THE_FLAG:
             lines[lines.index("Episode details"):lines.index("Episode details")] = [
                 f"Game mode: {self.training_mode.value}",
@@ -966,10 +1115,14 @@ class TorchMixer:
                 if index <= len(loss_averages)
                 else loss
             )
+            setup_columns = ""
+            if self._pursuit_geometry:
+                size, walls, barrels = self._training_setup(index)
+                setup_columns = f" | {size} | {walls:.4f} | {barrels:.4f}"
             lines.append(
                 f"{index} | {self.seed + index - 1} | {reward:.6f} | {loss:.6f} | "
                 f"{'Yes' if capture else 'No'} | {episode_steps} | "
-                f"{reward_average:.6f} | {loss_average:.6f}"
+                f"{reward_average:.6f} | {loss_average:.6f}{setup_columns}"
             )
 
         recent_count = min(25, len(result.rewards))
@@ -1021,6 +1174,17 @@ class TorchMixer:
                 lines.append(
                     f"{index} | {capture_rate:.2%} | {average_steps:.2f}"
                 )
+        if self._evaluation_groups:
+            lines.extend((
+                "", "Fixed greedy evaluation by training stratum",
+                "Episode | Grid size | Wall band | Barrel band | Captures | Rollouts",
+            ))
+            for episode, groups in self._evaluation_groups:
+                for (size, wall_band, barrel_band), outcomes in groups.items():
+                    lines.append(
+                        f"{episode} | {size} | {wall_band + 1} | {barrel_band + 1} | "
+                        f"{sum(outcomes)} | {len(outcomes)}"
+                    )
         results_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def _save_checkpoint(
@@ -1046,6 +1210,9 @@ class TorchMixer:
                 "agents": agents.state_dict(),
                 "mixer": mixer.state_dict(),
                 "state_size": state_size,
+                "state_encoding": PURSUIT_ENCODING if self._pursuit_geometry else None,
+                "normalized_qmix": self._pursuit_geometry and self.algorithm == "QMIX",
+                "training_grid_sizes": self._pursuit_sizes() if self._pursuit_geometry else (self.grid_size,),
                 "agent_count": agent_count,
                 "grid_size": self.grid_size,
                 "pursuers": self.pursuers,
@@ -1092,6 +1259,11 @@ class TorchMixer:
         torch.save(
             {
                 "episode": episode,
+                "state_encoding": PURSUIT_ENCODING if self._pursuit_geometry else None,
+                "training_config": (
+                    self.algorithm, self.seed, self.grid_size, self.pursuers,
+                    self.wall_density, self.barrel_density, self.cap_densities, self.evader_policy,
+                ),
                 "agents": agents.state_dict(),
                 "target_agents": target_agents.state_dict(),
                 "mixer": mixer.state_dict(),

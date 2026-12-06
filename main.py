@@ -40,6 +40,7 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--pursuers", type=int, default=4)
     train.add_argument("--wall-density", type=float, default=0.75)
     train.add_argument("--barrel-density", type=float, default=0.0)
+    train.add_argument("--no-density-caps", action="store_true", help="Use the requested density limits.")
     train.add_argument("--checkpoint-dir", type=str, default="checkpoints", help="Directory to save .pt weights.")
 
     # Jupyter Notebook Launcher
@@ -83,6 +84,7 @@ def main() -> int:
             pursuers=args.pursuers,
             wall_density=args.wall_density,
             barrel_density=args.barrel_density,
+            cap_densities=not args.no_density_caps,
         )
         result = trainer.train(args.episodes)
 
