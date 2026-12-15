@@ -2,7 +2,7 @@
 \usepackage{amsmath}
 \usepackage{amssymb}
 \usepackage{booktabs}
-\usepackage{tabularx}
+\usepackage{graphicx}
 \usepackage[table]{xcolor}
 \usepackage{tikz}
 \usetikzlibrary{positioning, arrows.meta}
@@ -23,31 +23,40 @@
     \IEEEauthorblockN{Zack Haber}
     \IEEEauthorblockA{University of Malta}
     \and
-    \IEEEauthorblockN{Supervisor: Dr.Joseph Bajada}
+    \IEEEauthorblockN{Supervisor: Dr. Joseph Bajada}
     \IEEEauthorblockA{University of Malta}
 }
 
 \maketitle
 
 \begin{abstract}
-Multi-agent pursuit-evasion requires real-time coordination among autonomous agents operating under partial observability and adversarial dynamics. This thesis presents a unified discrete-time grid-world framework used to compare three distinct control paradigms under identical environment dynamics and evaluation metrics: (i) classical multi-agent planning (Conflict-Based Search, $\text{M}^*$, and a Voronoi-style spatial partitioning baseline), (ii) a pre-trained graph-attention pointer search policy (ViPER) adapted through belief-based rasterization and frontier exploration, and (iii) centralized-training decentralized-execution value-factorization multi-agent reinforcement learning (VDN, QMIX, and QMIX-backbone extensions). The framework supports full global observability (\textit{Known} mode) and sensor-limited partial observability (\textit{Unknown} mode) across Pure Pursuit, Reach-Avoid, and asymmetric Capture-the-Flag (CTF). This progress report details the mathematical formulation, system architecture, preliminary pipeline verification, and a controlled experimental evaluation plan designed to quantify how sensing range and observability alter the relative effectiveness of classical planning, pre-trained graph search, and learned coordination.
+This thesis studies how teams of pursuers locate and capture evaders when maps and sensing conditions vary. A common grid-world simulator supports a comparison of classical planning, pre-trained search and multi-agent reinforcement learning. The core experiments measure how sensor range affects search and whether training across wall densities improves a learned policy's performance on new maps. The simulator, controller integrations and preliminary experiments are in place.
 \end{abstract}
 
 \begin{IEEEkeywords}
-Multi-Agent Reinforcement Learning, Pursuit-Evasion, Partial Observability, Capture-the-Flag, Multi-Agent Pathfinding, Frontier Exploration
+Pursuit-evasion, partial observability, multi-agent pathfinding, multi-agent reinforcement learning
 \end{IEEEkeywords}
 
 \section{Introduction}
 
-\subsection{Background and Motivation}
-Multi-agent pursuit-evasion problems model scenarios in which a team of pursuers must coordinate to detect, track, and intercept one or more evaders within a bounded spatial domain\cite{vidal2002, chung2011}. These formulations underpin critical applications in search-and-rescue, perimeter surveillance, robotic patrolling, and autonomous vehicle coordination. When scaling from single-agent tracking to multi-agent teams, effective control demands explicit spatial allocation, collision avoidance, and cooperative flanking rather than greedy individual pursuit.
-
-In practical deployments, autonomous agents rarely possess omniscient knowledge of opponent coordinates. Under finite sensing ranges, pursuit-evasion becomes a joint exploration-and-interception problem: the team must systematically explore uncharted cells to maintain a belief distribution over hidden evaders, and transition to coordinated interception once a target is detected\cite{kaelbling1998, spaan2005, guibas1999}. Furthermore, real-world adversarial tasks frequently involve asymmetric objectives beyond simple capture. In \textit{Reach-Avoid}, evaders actively navigate toward target exits while avoiding interception; in \textit{Capture-the-Flag (CTF)}, offensive attackers retrieve a flag from a defended home cell and return it to a base while defenders patrol and intercept intruders.
-
-Classical multi-agent pathfinding algorithms, such as Conflict-Based Search (CBS)\cite{sharon2015} and $\text{M}^*$\cite{wagner2015}, provide strong coordination guarantees when target coordinates are known, but require belief proxies and frequent replanning when targets are hidden or mobile. Conversely, deep multi-agent reinforcement learning (MARL)\cite{oliehoek2008, rashid2018} learns decentralized policies directly from experience, yet exhibits high sample complexity and sensitivity to reward sparsity and hyperparameter tuning\cite{sutton2018, henderson2018}. Combining pre-trained visibility-based search policies with frontier exploration offers an intermediate alternative. However, no unified testbed currently benchmarks classical planners, pre-trained graph-search policies, and MARL under identical physics and partial observability, motivating this thesis.
+Teams of autonomous agents can cover more ground than a single agent, but they must coordinate to avoid blocking one another or leaving escape routes open. Pursuit-evasion provides a model for studying coordination in robotic search and interception~\cite{vidal2002,chung2011}.
 
 \subsection{Problem Definition}
-The environment is modeled as a two-dimensional discrete-time grid world $\mathcal{G} = (\mathcal{V}, \mathcal{E})$ of dimensions $H \times W$ (default $20 \times 20$) comprising traversable cells $\mathcal{V}_{\text{free}}$, impassable barrel obstacles $\mathcal{V}_{\text{obs}}$, and directional edge walls. Cooperative pursuit against scripted evaders is formalized as a Decentralized Partially Observable Markov Decision Process (Dec-POMDP)\cite{bernstein2002}, whereas two-sided Reach-Avoid and CTF games are formalized as Partially Observable Stochastic Games (POSGs)\cite{hansen2004} defined by the tuple $\langle \mathcal{N}, \mathcal{S}, \{\mathcal{A}_i\}_{i \in \mathcal{N}}, \mathcal{P}, \{R_i\}_{i \in \mathcal{N}}, \{\Omega_i\}_{i \in \mathcal{N}}, \mathcal{O}, \gamma \rangle$:
+A team of pursuers must find and capture an evader moving through a grid with walls and obstacles before a step limit expires. The pursuers either have full information or act on what their sensors and teammates reveal. This thesis asks how different coordination strategies perform as sensing and obstacle density vary.
+
+\subsection{Aim and Objectives}
+\textbf{Aim.} Enable reliable team pursuit when obstacles vary and agents have limited information.
+
+\begin{enumerate}
+\item \textbf{Verify the simulator by 31 January 2027.} Pass repeatable checks for seeded map generation, movement, capture and visibility, including a success and timeout case in each supported game mode.
+\item \textbf{Establish planner and search baselines by 31 March 2027.} Compare three classical planners across three obstacle settings and compare pre-trained and frontier search at three sensor ranges. Use 100 matched scenarios per setting to measure capture, detection time and decision latency where applicable.
+\item \textbf{Test learning across obstacle densities by 31 May 2027.} Train a team policy with fixed and mixed wall densities using five independent training seeds per setup. Measure capture rates on 100 held-out scenarios per test density within the same game mode.
+\end{enumerate}
+
+\section{Background}
+
+\subsection{Formal Problem Definition}
+The environment is modeled as a two-dimensional discrete-time grid world $\mathcal{G} = (\mathcal{V}, \mathcal{E})$ of dimensions $H \times W$ (default $20 \times 20$) comprising traversable cells $\mathcal{V}_{\text{free}}$, impassable barrel obstacles $\mathcal{V}_{\text{obs}}$, and directional edge walls. Cooperative pursuit against scripted evaders is formalized as a Decentralized Partially Observable Markov Decision Process (Dec-POMDP)\cite{bernstein2002}, whereas two-sided Reach-Avoid and Capture-the-Flag (CTF) games are formalized as Partially Observable Stochastic Games (POSGs)\cite{hansen2004} defined by the tuple $\langle \mathcal{N}, \mathcal{S}, \{\mathcal{A}_i\}_{i \in \mathcal{N}}, \mathcal{P}, \{R_i\}_{i \in \mathcal{N}}, \{\Omega_i\}_{i \in \mathcal{N}}, \mathcal{O}, \gamma \rangle$:
 \begin{itemize}
     \item \textbf{Agents ($\mathcal{N}$):} Partitioned into a pursuing/defending team $\mathcal{N}_P$ and an evading/attacking team $\mathcal{N}_E$.
     \item \textbf{State Space ($\mathcal{S}$):} The global state $s_t \in \mathcal{S}$ encodes cell-level entity occupancy, obstacle and directional wall layouts, team roles, flag carrier status, and goal coordinates.
@@ -60,11 +69,11 @@ The environment is modeled as a two-dimensional discrete-time grid world $\mathc
 \label{tab:env_spec}
 \centering
 \scriptsize
-\begin{tabular}{@{}p{1.9cm}p{5.9cm}@{}}
+\begin{tabular}{@{}p{0.25\columnwidth}p{0.70\columnwidth}@{}}
 \toprule
 \textbf{Parameter} & \textbf{Specification} \\
 \midrule
-Grid \& Obstacles & $20 \times 20$ default grid; configurable barrel density $\rho_b \in [0, 1]$ and directional wall density $\rho_w \in [0, 1]$ (MARL training caps $\rho_w \le 0.2, \rho_b = 0.0$ for curriculum stability; Maze mode fixes $\rho_w = 0.75$). \\
+Grid \& Obstacles & $20 \times 20$ default grid; configurable barrel density $\rho_b \in [0, 1]$ and directional wall density $\rho_w \in [0, 1]$. \\
 \addlinespace
 Movement Physics & Simultaneous execution; pursuer moves and contention conflicts resolve first, followed by evaders (default speed: $1$ cell/step). \\
 \addlinespace
@@ -72,9 +81,9 @@ Capture Rule & Co-location of a pursuer and an evader ($p_i^t = e_j^t$). Direct 
 \addlinespace
 Sensing Model & Manhattan radius $r_s$ (default $4$; tested across $r_s \in \{2, 4, 6\}$) with directional wall and barrel occlusion. \\
 \addlinespace
-Episode Horizon & Mode-dependent cap $T_{\max} = 200$ in UI/evaluation and MARL training (both Known and Unknown modes); Unknown mode additionally uses $4HW$ for complete grid coverage. \\
+Episode Horizon & Configurable step cap $T_{\max}$, set to 200 for the planned comparisons. \\
 \addlinespace
-Terminal Events & All evaders captured (Pure Pursuit), evader reaches exit goal (Reach-Avoid), flag returned or carrier tagged (CTF), or timeout $T_{\max}$. \\
+Terminal Events & Capture, exit reached, flag outcome, or timeout, according to the game mode. \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -86,31 +95,16 @@ Table \ref{tab:env_spec} summarizes the operational physics across the three tac
     \item \textbf{Capture-the-Flag (CTF):} Attackers spawn at a shared attacker base, infiltrate the defending perimeter to pick up the flag at its home cell, and return it to base; defenders guard the flag zone, pursue visible carriers, and tag intruders.
 \end{enumerate}
 
-\section{Aims and Objectives}
-
-\subsection{Primary Aim}
-The primary aim of this thesis is to design, implement, and empirically evaluate a unified multi-agent pursuit-evasion simulation and control framework capable of benchmarking classical planners, pre-trained visibility-based graph-pointer search policies (ViPER), and MARL algorithms across Known and Unknown observability regimes.
-
-\subsection{Objectives}
-\begin{enumerate}
-    \item \textbf{Multi-Mode Simulation Environment:} Implement a deterministic, seed-controlled discrete-time grid-world environment (\texttt{PursuitEvasionEnv}) supporting Known and Unknown observability across Pure Pursuit, Reach-Avoid, and CTF, with connectivity-verified procedural map generation.
-    \item \textbf{Perception and Team Belief Engine:} Develop team-level belief tracking (\texttt{PursuerBelief}, \texttt{EvaderBelief}) with contamination/cleared-cell bookkeeping, decaying last-seen target estimates, and frontier-based exploration (\texttt{explore\_action}).
-    \item \textbf{Classical Planners and Tactical CTF Layer:} Implement CBS, $\text{M}^*$, and a territory-partitioning baseline alongside a shared role-based CTF tactical layer (\texttt{strategies/ctf.py}) handling guard assignment, interceptor matching, and risk-aware attacker routing.
-    \item \textbf{ViPER Policy Adapter:} Build a standalone native-scale rasterization and graph-observation pipeline (\texttt{viper\_inference/}, \texttt{viper\_adapter.py}) integrating a pre-trained ViPER policy with detection-triggered handoff to downstream pursuit planners.
-    \item \textbf{MARL Training Pipeline:} Implement a PyTorch training and checkpointing suite (\texttt{TorchMixer}) supporting VDN, QMIX, and QMIX-backbone extensions across Known-mode pursuit and Unknown-mode CTF defense.
-    \item \textbf{Controlled Cross-Paradigm Evaluation:} Execute a statistically rigorous evaluation across sensor ranges, obstacle densities, and team sizes using the experimental protocol in Section VI.
-\end{enumerate}
-
 \section{Literature Review}
 
 \subsection{Pursuit-Evasion and Tactical Formulations}
 Probabilistic and grid-based pursuit-evasion formulations\cite{vidal2002} and mobile robotics surveys\cite{chung2011} establish the fundamental distinction between full-visibility interception and search-and-capture in unknown environments. Visibility-based pursuit-evasion\cite{guibas1999} provides the geometric foundation for guaranteeing target detection under line-of-sight sensing constraints, introducing cleared versus recontaminated territory tracking. Adding goal-directed evasion (Reach-Avoid) or asymmetric flag retrieval (CTF) requires agents to balance exploration coverage, defensive guarding, and coordinated interception.
 
 \subsection{Multi-Agent Pathfinding and Spatial Partitioning}
-When target positions are known or estimated, multi-agent coordination can be formulated as Multi-Agent Pathfinding. Conflict-Based Search (CBS)\cite{sharon2015} solves planner algorithms optimally via a two-level search: a low-level space-time shortest-path planner and a high-level constraint tree resolving vertex and edge-swap conflicts. Subdimensional expansion via $\text{M}^*$\cite{wagner2015} improves scalability by planning in individual state spaces and coupling agents locally only when collisions occur. Both assume fixed goal assignments; pursuing moving or hidden evaders therefore necessitates dynamic target assignment and repeated replanning at every step, interacting with CBS's exponential worst-case complexity. Learned planner algorithm approaches such as PRIMAL\cite{sartoretti2019} replace explicit search with policies trained via imitation and reinforcement learning. Geometric Voronoi-style territory partitioning\cite{voronoi1908} serves as a lightweight spatial allocation baseline that assigns surrounding escape cells to non-owner pursuers.
+When target positions are known or estimated, multi-agent coordination can be formulated as Multi-Agent Pathfinding. Conflict-Based Search (CBS)\cite{sharon2015} solves multi-agent pathfinding optimally via a two-level search: a low-level space-time shortest-path planner and a high-level constraint tree resolving vertex and edge-swap conflicts. Subdimensional expansion via $\text{M}^*$\cite{wagner2015} improves scalability by planning in individual state spaces and coupling agents locally only when collisions occur. Both assume fixed goal assignments; pursuing moving or hidden evaders therefore necessitates dynamic target assignment and repeated replanning at every step, interacting with CBS's exponential worst-case complexity. Learned approaches such as PRIMAL\cite{sartoretti2019} replace explicit search with policies trained via imitation and reinforcement learning. Geometric Voronoi-style territory partitioning\cite{voronoi1908} serves as a lightweight spatial allocation baseline that assigns surrounding escape cells to non-owner pursuers.
 
 \subsection{Cooperative MARL under Partial Observability}
-Under Centralized Training with Decentralized Execution \cite{oliehoek2008}, agents condition execution on local observation histories while leveraging global state information during training to stabilize non-stationary credit assignment\cite{sutton2018, foerster2018}. Value-factorization methods decompose the joint action-value function $Q_{\text{tot}}(\boldsymbol{\tau}, \mathbf{u})$ into individual agent utilities $Q_i(\tau_i, u_i)$:
+In multi-agent reinforcement learning (MARL), centralized training with decentralized execution~\cite{oliehoek2008} lets agents condition execution on local observation histories while leveraging global state information during training to stabilize non-stationary credit assignment\cite{sutton2018, foerster2018}. Value-factorization methods decompose the joint action-value function $Q_{\text{tot}}(\boldsymbol{\tau}, \mathbf{u})$ into individual agent utilities $Q_i(\tau_i, u_i)$:
 \begin{itemize}
     \item \textbf{VDN}\cite{sunehag2018} assumes a linear additive decomposition $Q_{\text{tot}} = \sum_{i=1}^{N} Q_i$.
     \item \textbf{QMIX}\cite{rashid2018} generalizes VDN via a monotonic mixing network whose non-negative weights are generated by state-conditioned hypernetworks, enforcing $\frac{\partial Q_{\text{tot}}}{\partial Q_i} \ge 0$ so individual greedy actions align with the joint greedy action.
@@ -118,7 +112,22 @@ Under Centralized Training with Decentralized Execution \cite{oliehoek2008}, age
 \end{itemize}
 Policy-gradient methods such as MAPPO\cite{yu2022} also demonstrate strong empirical performance in cooperative benchmarks and serve as a natural extension when value-factorization stability degrades under high partial observability.
 
-Fig.~\ref{fig:arch} illustrates the layered architecture connecting the simulation environment, belief engine, and interchangeable control paradigms. Implementation details and module file mappings are summarized in Table~\ref{tab:modules}.
+
+
+\subsection{Pre-trained Search Policies and Hybrid Control}
+ViPER\cite{shishika2023} introduces a reinforcement learning framework for visibility-based pursuit-evasion that encodes explored maps and frontiers as a spatial graph processed by multi-head graph attention encoders and a single-head pointer decoder\cite{vaswani2017, vinyals2015}. Because the policy operates over relative graph node embeddings rather than fixed image dimensions, it supports zero-shot transfer to unseen obstacle layouts. Coupling a pre-trained graph-pointer searcher with frontier exploration and a classical pursuit planner creates a hybrid architecture, though domain shift between ViPER's native sensing resolution and discrete grid dynamics necessitates logging fallback rates during evaluation.
+
+\subsection{Synthesis and Research Gap}
+The literature motivates the following comparisons:
+\begin{enumerate}
+    \item Classical algorithms (CBS, $\text{M}^*$, partitioning) excel under full observability\cite{sharon2015, wagner2015} but require external belief tracking and target estimation under sensor limitations\cite{kaelbling1998}.
+    \item MARL methods (QMIX, VDN) learn decentralized policies\cite{rashid2018, sunehag2018} but are rarely benchmarked head-to-head against pre-trained graph-pointer searchers (ViPER)\cite{shishika2023} under identical partial-observability rules.
+    \item A common simulator makes it possible to measure how task rules and observation models affect controller comparisons.
+\end{enumerate}
+
+\section{Methodology}
+
+Figure~\ref{fig:arch} shows how the simulator, team belief and controllers share a benchmark interface.
 
 \begin{figure}[t]
 \centering
@@ -143,218 +152,59 @@ Fig.~\ref{fig:arch} illustrates the layered architecture connecting the simulati
 \label{fig:arch}
 \end{figure}
 
-\subsection{Pre-trained Search Policies and Hybrid Control}
-ViPER\cite{shishika2023} introduces a reinforcement learning framework for visibility-based pursuit-evasion that encodes explored maps and frontiers as a spatial graph processed by multi-head graph attention encoders and a single-head pointer decoder\cite{vaswani2017, vinyals2015}. Because the policy operates over relative graph node embeddings rather than fixed image dimensions, it supports zero-shot transfer to unseen obstacle layouts. Coupling a pre-trained graph-pointer searcher with frontier exploration and a classical pursuit planner creates a hybrid architecture, though domain shift between ViPER's native sensing resolution and discrete grid dynamics necessitates logging fallback rates during evaluation.
+\subsection{Objective 1: Verify the Simulator}
+The seeded grid simulator, three game modes and shared team belief are implemented. The verification suite will compare repeated resets and action traces on 20 predefined seeds, checking map connectivity, spawn validity and deterministic outcomes. Hand-built cases will exercise blocked moves, contested cells, capture on co-location, blocked swaps, sensing range, occlusion and shared sightings. Mode-specific fixtures will cover capture in Pure Pursuit, reaching an exit in Reach-Avoid and returning the flag in Capture-the-Flag, together with a timeout case for each mode.
 
-\subsection{Synthesis and Research Gap}
-Three primary gaps emerge from the literature:
-\begin{enumerate}
-    \item Classical algorithms (CBS, $\text{M}^*$, partitioning) excel under full observability\cite{sharon2015, wagner2015} but require external belief tracking and target estimation under sensor limitations\cite{kaelbling1998}.
-    \item MARL methods (QMIX, VDN) learn decentralized policies\cite{rashid2018, sunehag2018} but are rarely benchmarked head-to-head against pre-trained graph-pointer searchers (ViPER)\cite{shishika2023} under identical partial-observability rules.
-    \item Existing benchmarks seldom evaluate cross-paradigm generalizability across Pure Pursuit, Reach-Avoid, and asymmetric CTF within a single unified simulator.
-\end{enumerate}
+\subsection{Objective 2: Establish Planner and Search Baselines}
+Conflict-Based Search (CBS), $\mathrm{M}^*$ and a Voronoi-style partitioning baseline are operational for a single primary target. A 900-run pilot is available. The final classical comparison will use Known-mode Pure Pursuit, four pursuers and one scripted-flee evader on $20\times20$ grids. It will share 100 scenario seeds per obstacle setting across controllers, using wall/barrel pairs $(0.05,0)$, $(0.10,0)$ and $(0.18,0)$. Each controller will receive the same 200-step budget and face the same opponent policy. Solver time limits and fallback actions will be recorded.
 
-\section{Proposed Solution}
+The ViPER adapter and frontier exploration are implemented. Their controlled comparison is pending. In Unknown-mode Pure Pursuit, the two search approaches will use the same maps, sensor model and pursuit controller after first detection. The search comparison will use the middle obstacle setting and sensor radii of 2, 4 and 6 cells, with 100 shared scenarios per radius. The adapter will log when it falls back to frontier exploration.
 
-\subsection{System Architecture}
-As shown in Fig.~\ref{fig:arch}, a single environment and belief layer feeds three interchangeable controller families evaluated under a unified benchmarking harness. Module responsibilities and file mappings are collected in Table~\ref{tab:modules}.
+\subsection{Objective 3: Test Learning Across Obstacle Densities}
+The multi-agent reinforcement learning pipeline can train and save QMIX policies. Existing pilots include a 1,000-episode run recorded in the original progress report and a mixed-condition run recorded in the repository log. The controlled experiment will compare fixed wall density ($0.10$) with mixed training at $0.05$, $0.10$ and $0.18$, scheduled in shuffled blocks with one episode per density in each complete block. The two setups will reuse the same five training seed IDs for a paired comparison. Both setups will use Known-mode Pure Pursuit, a $20\times20$ grid, four pursuers, one scripted-flee evader, zero barrel density, a 200-step horizon and the same reward, optimizer and checkpoint selection rule. Each setup will use five independent training seeds with a budget of 1,000 episodes per seed. The scenario manifest will record requested and realized wall densities and identify maps regenerated by the scenario generator.
 
-\begin{table}[htbp]
-\caption{Modules of the Pursuit-Evasion Framework}
-\label{tab:modules}
-\centering
-\scriptsize
-\begin{tabular}{@{}p{1.8cm}p{3.2cm}p{3.0cm}@{}}
-\toprule
-\textbf{Module} & \textbf{Key Files} & \textbf{Core Responsibility} \\
-\midrule
-Environment & \texttt{env/env.py}, \texttt{game\_modes.py}, \texttt{scenario\_generator.py} & Discrete grid dynamics, collision resolution, mode rules, and solvable map generation. \\
-\addlinespace
-Belief System & \texttt{env/knowledge.py} & Sensor visibility, cleared/contaminated cell tracking, decaying sightings, and frontier BFS. \\
-\addlinespace
-Planners & \texttt{planners/cbs.py}, \texttt{mstar.py}, \texttt{voronoi.py} & Multi-agent pathfinding (CBS, $\text{M}^*$) and spatial escape-cell partitioning. \\
-\addlinespace
-ViPER Adapter & \texttt{search/viper\_adapter.py}, \texttt{viper\_inference/} & Native-scale belief rasterization, graph construction, and GAT pointer inference. \\
-\addlinespace
-MARL Engine & \texttt{marl/trainer.py}, \texttt{base.py}, \texttt{qmix.py}, \texttt{vdn.py} & Identity-conditioned Q-networks, value mixers, replay buffer, and checkpoint export. \\
-\addlinespace
-UI \& Eval & \texttt{ui.py}, \texttt{evaluation.py}, \texttt{main.py} & Interactive Tkinter playback, ground-truth overlays, CLI runner, and CSV benchmark export. \\
-\bottomrule
-\end{tabular}
-\end{table}
+Greedy checkpoint selection will use separate validation seeds. Final testing will use shared, previously unused scenario seeds at five wall densities ($0.05$, $0.075$, $0.10$, $0.14$, $0.18$). The intermediate densities test interpolation between sampled training levels. Grid size and game mode stay fixed for the primary comparison. If time permits, a follow-up will test the frozen policy on other grid sizes within Pure Pursuit.
 
-\subsection{Controllers and Implementation Scope}
-\begin{itemize}
-    \item \textbf{Classical Planners:} At each decision step, planners operate on the current or last-seen target estimate. CBS (\texttt{cbs.py}) computes time-expanded shortest paths with vertex and edge-swap constraints. $\text{M}^*$ (\texttt{mstar.py}) plans decoupled BFS distance maps and expands joint moves only upon collision. The Voronoi baseline (\texttt{voronoi.py}) assigns the nearest pursuer directly to the target and routes remaining pursuers to neighboring escape cells via greedy Manhattan descent. Currently, CBS and $\text{M}^*$ target the primary evader; extending multi-target assignment and obstacle-aware BFS territory partitioning is scheduled prior to full benchmarking.
-    \item \textbf{ViPER Adapter:} \texttt{ViperSearcher} (\texttt{viper\_adapter.py}) rasterizes \texttt{PursuerBelief} at native ViPER resolution ($10\text{ pixels/cell}$, $\text{SENSOR\_RANGE} = 20.0\text{ m}$, $\text{NODE\_RESOLUTION} = 4.0\text{ m}$) and builds local graph observations ($\le 360$ nodes, $25$ candidate edges) for the pre-trained 6-layer encoder / 1-layer decoder \texttt{PolicyNet}. A state machine executes ViPER/frontier search until an evader is detected in a previously explored cell, handing off to a selected pursuit planner (defaulting to frontier exploration if the checkpoint is absent or target sight is lost for $5$ steps).
-    \item \textbf{MARL:} Agents share parameters via a feedforward \texttt{AgentNetwork} ($\text{Linear}(d_s + N, 128) \rightarrow \text{ReLU} \rightarrow \text{Linear}(128, 5)$) conditioned on a one-hot agent identifier. \texttt{TorchMixer} implements VDN, and QMIX; \texttt{qplex.py} and \texttt{qtran.py} currently wrap the QMIX mixer backbone with residual advantage/mean terms and will either be upgraded with their full transformation/duplex-dueling losses or evaluated explicitly as QMIX variants. Furthermore, to ensure strict decentralized execution, per-agent networks in Known mode will be restricted to local agent observations while only the mixer consumes global state $s_t$ during training.
-\end{itemize}
+\section{Evaluation}
 
-\subsection{Reward Formulation and Training Objective}
-Agents maximize discounted team return $G_t = \sum_{k=0}^{T_{\max}-t} \gamma^k r_{t+k}$ ($\gamma = 0.99$) trained via Smooth-$L_1$ temporal-difference loss with Double-DQN target networks (updated every $5$ episodes) and gradient clipping ($\|\nabla\|_2 \le 10.0$). In Pure Pursuit, pursuers receive $-0.01$ per step, $+1.0$ upon capture, and a distance-shaping bonus $0.05 \Delta d_t$, where $\Delta d_t$ is the reduction in nearest pursuer-to-evader Manhattan distance. In Unknown mode, non-CTF training adds a coverage bonus of $0.01$ per newly explored cell and $+1.0$ upon first target detection. In CTF, teams optimize event-driven rewards summarized in Table~\ref{tab:ctf_rewards}.
+\subsection{Objective 1: Simulator Verification}
+The milestone requires all required fixtures to pass and zero divergent traces across the 20 repeated seeds. Record pass and failure counts and the rule exercised by each test. Repeated traces measure reproducibility, while targeted fixtures check rules that random episodes can miss, particularly collisions, visibility boundaries and terminal events. Systematic verification is pending.
+
+\subsection{Objective 2: Planner and Search Baselines}
+Capture rate measures whether the pursuers succeed within the step budget. Median steps among captures describe speed when controllers succeed, and timeout counts show how often they fail. Mean and 95th-percentile decision latency show typical and slower planning costs. For search, report detection rate, median steps to first detection among detections, the fraction of reachable cells explored before detection and the ViPER fallback rate. These metrics show how quickly and reliably the search phase locates the evader and how often the pre-trained policy actually controls search. Report outcomes by sensor range, with Wilson intervals for individual success rates and paired scenario bootstrap intervals for between-controller differences~\cite{wilson1927}.
 
 \begin{table}[htbp]
-\caption{CTF Team Reward Parameters (Defenders / Attackers)}
-\label{tab:ctf_rewards}
-\centering
-\scriptsize
-\begin{tabular}{@{}lcc@{}}
-\toprule
-\textbf{Event} & \textbf{Defender Reward} & \textbf{Attacker Reward} \\
-\midrule
-Step Cost & $-0.01$ & $-0.01$ \\
-Attacker Tagged & $+1.00$ & $-1.00$ \\
-Flag Captured (Returned to Base) & $-1.00$ & $+1.00$ \\
-Flag Picked Up at Home & $-0.10$ & $+0.10$ \\
-Episode Timeout ($T_{\max}$) & $+0.50$ & $-0.50$ \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\section{Preliminary Progress}
-
-\subsection{Implementation Status}
-Table~\ref{tab:impl_status} summarizes the implementation status across framework components. The repository comprises approximately 6,700 lines of modular Python across simulation, belief tracking, planners, CTF tactics, ViPER inference, MARL training, and the interactive Tkinter UI.
-\begin{table}[htbp]
-\caption{Implementation Status of Framework Components}
-\label{tab:impl_status}
-\centering
-\scriptsize
-\begin{tabular}{@{}p{2.5cm}p{1.3cm}p{4.0cm}@{}}
-\toprule
-\textbf{Component} & \textbf{Status} & \textbf{Technical Scope} \\
-\midrule
-Environment \& Modes & Complete & Known/Unknown modes; Pure Pursuit, Reach-Avoid, CTF; deterministic seeds. \\
-Belief \& Frontier & Complete & Tri-state cleared/contaminated mask, staleness decay, frontier BFS. \\
-CBS, $\text{M}^*$, Partition & Partial & Operational for single primary target; multi-target extension planned. \\
-ViPER Adapter & Complete & Supports 4-agent team inference with detection handoff and fallback logging. \\
-VDN, QMIX & Complete & Operational for Known Pure Pursuit and Unknown CTF defense. \\
-QPLEX / QTRAN & Partial & Implemented as QMIX-backbone variants; full loss formulation planned. \\
-Attacker MARL (CTF) & Planned & Currently uses risk-aware scripted attacker policy; MARL training planned. \\
-Belief Proxy Planners & Planned & Integrate belief target estimation into CBS/$\text{M}^*$ for Unknown mode. \\
-Automated Test Suite & Planned & Framework supports 60--90 unit tests covering scenario generation, belief tracking, planners, MARL trainer, and integration; pytest infrastructure recommended. \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\subsection{Baseline Benchmarks}
-
-Baseline results were collected across 3 obstacle densities (low: $\rho_w = 0.2, \rho_b = 0.05$; medium: $\rho_w = 0.5, \rho_b = 0.10$; high: $\rho_w = 0.75, \rho_b = 0.15$) and 100 test seeds for each planner and density, making it a total of 900 classical planner runs. All results are aggregated across densities to establish statistically robust performance baselines. Classical planners employ online replanning: at each episode step, planners recompute paths based on the current evader position to track the moving opponent throughout the full 200-step episode.
-
-\begin{table}[htbp]
-\caption{Classical Baseline Results with Online Replanning and Intelligent Evaders (900 Total Seeds: 100 Seeds per Obstacle Density Level). Planners continuously recompute paths to track moving opponents. Evaders use greedy distance-maximizing policy. Results aggregated across obstacle densities (low: $\rho_w = 0.2, \rho_b = 0.05$; medium: $\rho_w = 0.5, \rho_b = 0.10$; high: $\rho_w = 0.75, \rho_b = 0.15$).}
+\caption{Successful episodes in the archived classical planner pilot}
 \label{tab:baselines}
 \centering
-\scriptsize
-\setlength{\tabcolsep}{3pt}
-\begin{tabularx}{\columnwidth}{@{}l*{3}{>{\centering\arraybackslash}X}@{}}
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
 \toprule
-\textbf{Method} & \textbf{Capture (\%)} & \textbf{Mean Steps} & \textbf{Latency (ms/step)} \\
+Planner & \multicolumn{3}{c}{Archived setting label} & Total \\
+\cmidrule(lr){2-4}
+ & 0.1 & 0.3 & 0.5 & \\
 \midrule
-CBS & 96\% & 32.6 & 7.51 \\
-$\text{M}^*$ & 86\% & 49.9 & 593.09 \\
-Voronoi & 58\% & 104.6 & 93.27 \\
-\bottomrule
-\end{tabularx}
-\end{table}
-
-\subsection{QMIX Training Results (1000 Episodes)}
-A complete training run of 1000 episodes (\texttt{seed = 3132716818}, Table~\ref{tab:smoke_test}) was executed to verify full QMIX convergence, environment stepping, replay buffer sampling, QMIX hypernetwork gradient backpropagation, and checkpoint serialization. Known-mode training enforces $T_{\max} = 200$ steps to harmonize with UI evaluation, and greedy evaluation runs across all training strata (1000 total evaluation runs across 25 grid size / wall density / barrel density combinations) every $25$ episodes (and at the final episode).
-
-\begin{table}[htbp]
-\caption{QMIX Training Results: Configuration and Performance Metrics (1000 Episodes)}
-\label{tab:smoke_test}
-\centering
-\scriptsize
-\begin{tabular}{@{}p{3.2cm}p{4.0cm}@{}}
-\toprule
-\textbf{Parameter / Metric} & \textbf{Recorded Value} \\
-\midrule
-Algorithm / Mode & QMIX / Pure Pursuit (Known Mode) \\
-Grid / Team Composition & $20 \times 20$ Grid / 4 Pursuers, 1 Scripted-Flee Evader \\
-Episodes / Training Step Limit & 1000 Episodes / 200 Steps per Episode \\
-Optimizer / Batch / Buffer & Adam ($\text{lr} = 2.5 \times 10^{-4}$) / Batch $32$ / Buffer $10{,}000$ \\
-Target Update / Seed & Every 5 Episodes / Seed $3132716818$ \\
-\midrule
-Training Capture Rate & $88.00\%$ ($880/1000$ final 25-episode average) \\
-Capture Episode Length & $44.80$ steps final 25-episode moving average \\
-Mean Episodic Reward & $2.760700$ (final 25-episode average) \\
-TD Loss Trajectory & $1.473711$ (final 25-episode average TD loss) \\
-Greedy Evaluation (1000 Seeds) & $88.33\%$ capture rate with $37.91$ steps average (across all 1000 training strata) \\
-Step / UI Runtime Latency & Training conducted over 1000 episodes; per-step computation time measured through Python profiling \\
+CBS & 94 & 98 & 96 & 288/300 \\
+$\mathrm{M}^*$ & 89 & 84 & 85 & 258/300 \\
+Voronoi & 68 & 64 & 42 & 174/300 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\vspace{0.3cm}
+Table~\ref{tab:baselines} gives counts from \texttt{benchmark\_results\_900runs.json}, with 100 runs per planner and setting. The archive labels differ from the planned wall/barrel pairs, so the final baseline uses a fresh scenario manifest.
 
-This run demonstrates full QMIX convergence over 1000 episodes: the final 25-episode averaged capture rate of $88.00\%$ shows effective policy learning, with average episode length stabilizing at $44.80$ steps per capture. Final-episode greedy evaluation across 1000 training strata (all 25 grid size / wall density / barrel density combinations) achieves $88.33\%$ capture rate with $37.91$ average steps, confirming generalization to held-out initial conditions. Full baseline benchmarks (Table~\ref{tab:baselines}) on shared held-out seeds will be populated immediately following planner harmonization.
+\subsection{Objective 3: Within-Mode Density Generalization}
+Compare mixed and fixed training by the paired difference in capture rate at each test density, with the mean difference across the two intermediate densities as the primary generalization measure. Report results for each training seed and 95\% bootstrap intervals that resample training-seed pairs and shared scenario seeds within each density~\cite{henderson2018,agarwal2021}. Report success-conditional episode length and timeout frequency to explain changes in capture rate. Training return and temporal-difference loss will diagnose learning behavior. Completion requires the full held-out comparison, with the direction and uncertainty of the effect reported.
 
-\section{Evaluation Plan}
-
-\subsection{Experimental Matrix}
-All control paradigms will be evaluated under identical map seeds, obstacle densities, and step budgets ($T_{\max} = 200$). Table~\ref{tab:eval_matrix} defines the experimental scope across observability regimes (Known; Unknown with $r_s \in \{2, 4, 6\}$), game modes (Pure Pursuit with static and evasive targets, Reach-Avoid, CTF), obstacle densities (low: $\rho_w=0.2, \rho_b=0.05$; medium: $\rho_w=0.5, \rho_b=0.10$; high: $\rho_w=0.75, \rho_b=0.15$), and team sizes ($2$ to $6$ agents per side).
-
-\begin{table}[htbp]
-\caption{Experimental Evaluation Coverage Matrix (\textbf{Core}: Primary Scope, \textit{Ext.}: Optional Extension, \textcolor{gray}{N/A}: Out of Scope)}
-\label{tab:eval_matrix}
-\centering
-\scriptsize
-\setlength{\tabcolsep}{4pt}
-\resizebox{\columnwidth}{!}{%
-\begin{tabular}{@{}lcccccc@{}}
-\toprule
- & \multicolumn{2}{c}{\textbf{Pure Pursuit}} & \multicolumn{2}{c}{\textbf{Reach-Avoid}} & \multicolumn{2}{c}{\textbf{CTF}} \\
-\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}
-\textbf{Method} & \textbf{Known} & \textbf{Unkn.} & \textbf{Known} & \textbf{Unkn.} & \textbf{Known} & \textbf{Unkn.} \\
-\midrule
-Greedy BFS Baseline & \cellcolor{blue!10}\textbf{Core} & \cellcolor{blue!10}\textbf{Core} & \cellcolor{blue!10}\textbf{Core} & \cellcolor{blue!10}\textbf{Core} & \cellcolor{blue!10}\textbf{Core} & \cellcolor{blue!10}\textbf{Core} \\
-CBS, $\text{M}^*$, Partition & \cellcolor{blue!10}\textbf{Core} & \cellcolor{blue!10}\textbf{Core} & \cellcolor{blue!10}\textbf{Core} & \cellcolor{blue!10}\textbf{Core} & \cellcolor{blue!10}\textbf{Core} & \cellcolor{blue!10}\textbf{Core} \\
-ViPER Hybrid Search & \textcolor{gray}{N/A} & \cellcolor{blue!10}\textbf{Core} & \textcolor{gray}{N/A} & \cellcolor{blue!10}\textbf{Core} & \textcolor{gray}{N/A} & \cellcolor{yellow!20}\textit{Ext.} \\
-MARL (VDN, QMIX) & \cellcolor{blue!10}\textbf{Core} & \cellcolor{blue!10}\textbf{Core} & \cellcolor{yellow!20}\textit{Ext.} & \cellcolor{yellow!20}\textit{Ext.} & \cellcolor{blue!10}\textbf{Core} & \cellcolor{blue!10}\textbf{Core} \\
-\bottomrule
-\end{tabular}%
-}
-\end{table}
-
-\vspace{0.3cm}
-
-\subsection{Statistical Protocol and Metrics}
-To ensure statistical rigor\cite{henderson2018, agarwal2021}:
-\begin{itemize}
-    \item \textbf{Sample Sizes:} At least $100$ held-out test seeds per configuration (disjoint from training seeds) and at least $5$ independent training seeds per MARL algorithm.
-    \item \textbf{Uncertainty Quantification:} $95\%$ Wilson score confidence intervals\cite{wilson1927} for bounded capture/win rates, paired bootstrap intervals for mean metrics, and paired Wilcoxon signed-rank tests across shared seeds.
-    \item \textbf{Censoring \& Metrics:} Because episode length is right-censored at $T_{\max}$, we report both success-conditional and unconditional mean/90th-percentile steps, alongside capture/win rate, discounted team return, pre-detection exploration coverage (Unknown mode), per-step decision latency (ms), and ViPER/checkpoint fallback rates.
-\end{itemize}
-
-\subsection{Fairness, Confounds, and Ablations}
-To prevent unfair cross-paradigm comparisons, training compute budgets and tuning effort will be explicitly reported alongside zero-shot ViPER and training-free planner results. In CTF, where classical planners sit atop the role-assignment layer in \texttt{strategies/ctf.py}, we will ablate planners with and without tactical role assignment and evaluate defenders against multiple scripted attacker policies. In MARL, we will ablate fixed-length belief vectors against recurrent history encoders and test out-of-distribution generalization across unseen obstacle densities.
+The original report records 88.33\% greedy capture and 37.91 mean steps for its 1,000-episode run (training seed 3132716818). The corresponding checkpoint is present, but the original rollout-level evaluation record was unavailable for this revision. The repository log records a separate 49-episode QMIX pilot (training seed 4225133615) sampling grid sizes 15, 20 and 25 and wall densities up to 0.20 with no barrels. Its final greedy evaluation captured the evader in 6 of 18 rollouts (33.33\%). These pilots establish that training and checkpoint evaluation can run. The planned matched experiment will estimate the effect of mixed-density training.
 
 \section{Project Timeline and Risks}
+Figure~\ref{fig:gantt_chart} links the remaining work to the three objective milestones. If training takes longer than planned, the fixed-grid density comparison takes priority over grid-size transfer. Planner timeouts and ViPER fallback actions will be logged so that their effects are visible in the results.
 
-Figure 2 presents the planned project timeline in the form of a Gantt chart
 
-\begin{table}[htbp]
-\caption{Technical Risks and Mitigation Strategies}
-\label{tab:risks}
-\centering
-\scriptsize
-\begin{tabular}{@{}p{2.6cm}p{5.2cm}@{}}
-\toprule
-\textbf{Identified Risk} & \textbf{Mitigation Strategy} \\
-\midrule
-High MARL Compute Cost & Prioritize core experimental matrix; utilize parameter sharing across homogeneous agents. \\
-QTRAN Training Instability & Treat QTRAN as lowest priority; substitute MAPPO\cite{yu2022} if transformation loss diverges. \\
-CBS Exponential Blow-Up & Enforce per-step solver time limits and record timeout fallbacks explicitly in latency metrics. \\
-ViPER Domain Shift & Log exact ViPER vs. frontier fallback percentages; treat fine-tuning as out of scope. \\
-Sparse-Reward Plateaus & Apply curriculum learning over wall/barrel densities and ablate distance/coverage shaping. \\
-\bottomrule
-\end{tabular}
-\end{table}
 
 \section{Conclusion}
-
-This progress report has presented the theoretical formulation, modular software architecture, and preliminary verification of a unified framework for comparing classical planning, pre-trained graph-pointer search (ViPER), and MARL across full and partial observability. With the multi-mode simulator, team belief engine, CTF tactical layer, ViPER adapter, and value-factorization training pipeline operational, remaining work focuses on harmonizing planner baselines, executing multi-seed MARL training, and running the controlled benchmark suite.
+The simulator and controller integrations provide a shared environment for studying coordinated pursuit. The archived planner benchmark and QMIX pilots record initial performance. The remaining work will verify the simulator, measure the effect of sensing on search and determine whether mixed-density training improves capture on unseen Pure Pursuit maps.
 
 \begin{thebibliography}{00}
 
@@ -412,14 +262,44 @@ This progress report has presented the theoretical formulation, modular software
 
 \end{thebibliography}
 
-\newpage
-
-\section*{Appendix}
-\begin{figure}[htbp]
+\clearpage
+\onecolumn
+\begingroup\makeatletter\def\@captype{figure}\makeatother
 \centering
-\includegraphics[width=\textwidth,height=\textheight,keepaspectratio]{Gantt_chart.png}
-\caption{Planned project timeline from August 2026 to June 2027.}
+\begin{tikzpicture}[x=1.38cm,y=0.46cm,font=\footnotesize]
+\definecolor{taskbar}{RGB}{53,102,148}
+\definecolor{milestone}{RGB}{147,62,47}
+\foreach \x/\month in {0/Oct,1/Nov,2/Dec,3/Jan,4/Feb,5/Mar,6/Apr,7/May,8/Jun}{
+  \draw[gray!25] (\x,0.5) -- (\x,12.5);
+  \node at (\x+0.5,12.85) {\month};
+}
+\draw[gray!25] (9,0.5) -- (9,12.5);
+\node[font=\bfseries\footnotesize] at (1.5,13.55) {2026};
+\node[font=\bfseries\footnotesize] at (6,13.55) {2027};
+\foreach \row/\task/\taskstart/\taskend in {
+  12/Build simulator and belief engine/0.5/2.5,
+  11/Add fixtures and verify traces/2.5/4,
+  9/Harmonize planners and scenario seeds/2/4.7,
+  8/Run planner and sensor-range tests/4.7/6,
+  6/Prepare density and seed protocol/3/4.5,
+  5/Train fixed and mixed QMIX policies/4.5/7.1,
+  4/Evaluate on held-out maps/7.1/8,
+  2/Write and revise thesis/4.5/8.9,
+  1/Review and finalize thesis/8/8.9}{
+  \node[anchor=east] at (-0.12,\row) {\task};
+  \fill[taskbar,rounded corners=1pt] (\taskstart,\row-0.18) rectangle (\taskend,\row+0.18);
+}
+\foreach \row/\task/\taskend in {
+  10/O1 Simulator verified/4,
+  7/O2 Baselines evaluated/6,
+  3/O3 Density comparison complete/8}{
+  \node[anchor=east,font=\bfseries\footnotesize] at (-0.12,\row) {\task};
+  \fill[milestone] (\taskend,\row+0.29) -- (\taskend+0.10,\row)
+    -- (\taskend,\row-0.29) -- (\taskend-0.10,\row) -- cycle;
+}
+\end{tikzpicture}
+\caption{Thesis schedule. Objective milestones fall on 31 January (O1), 31 March (O2) and 31 May 2027 (O3).}
 \label{fig:gantt_chart}
-\end{figure}
+\par\endgroup
 
 \end{document}
